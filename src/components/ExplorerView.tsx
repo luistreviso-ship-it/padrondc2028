@@ -20,9 +20,12 @@ import {
   sortPadronColumns,
 } from '../utils/format';
 
+import type { AdaptedSiteColors } from '../utils/themeColors';
+
 interface ExplorerViewProps {
   authToken: string;
   settings: SiteSettings;
+  adaptedColors: AdaptedSiteColors;
   canExport: boolean;
   status: PadronStatus;
   activeTable: string;
@@ -31,6 +34,7 @@ interface ExplorerViewProps {
 export function ExplorerView({
   authToken,
   settings,
+  adaptedColors,
   canExport,
   status,
   activeTable,
@@ -141,19 +145,24 @@ export function ExplorerView({
 
   return (
     <div className="space-y-5">
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <section
+        className="rounded-xl border p-5"
+        style={{
+          backgroundColor: adaptedColors.cardBgColor,
+          borderColor: adaptedColors.borderColor,
+        }}
+      >
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            <h1 className="text-xl font-semibold tracking-tight text-slate-900">
+            <h1 className="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-100">
               Explorador del Padrón
             </h1>
-            <p className="mt-1 text-xs text-slate-500 tabular-nums">
-              Tabla <span className="font-mono text-slate-800">{activeTable}</span> · Ordenado por{' '}
-              <span className="font-mono text-slate-800">
+            <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
+              Tabla <span className="font-mono text-neutral-800 dark:text-neutral-200">{activeTable}</span> · Ordenado por{' '}
+              <span className="font-mono text-neutral-800 dark:text-neutral-200">
                 {cedulaColumn || columns[0]?.name || '—'}
               </span>
               {data ? ` · ${data.total.toLocaleString('es-ES')} registros encontrados` : ''}
-              {data ? ` · ${data.queryTimeMs} ms` : ''}
             </p>
           </div>
 
@@ -161,12 +170,12 @@ export function ExplorerView({
             <button
               type="button"
               onClick={() => setSortDir((d) => (d === 'ASC' ? 'DESC' : 'ASC'))}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
             >
               {sortDir === 'ASC' ? (
-                <ArrowUp className="h-3.5 w-3.5 text-slate-500" />
+                <ArrowUp className="h-3.5 w-3.5 text-neutral-500 dark:text-neutral-400" />
               ) : (
-                <ArrowDown className="h-3.5 w-3.5 text-slate-500" />
+                <ArrowDown className="h-3.5 w-3.5 text-neutral-500 dark:text-neutral-400" />
               )}
               {cedulaColumn || 'Índice'} {sortDir}
             </button>
@@ -176,9 +185,9 @@ export function ExplorerView({
                 type="button"
                 onClick={() => void handleExportCsv()}
                 disabled={!data || data.total === 0}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
               >
-                <Download className="h-3.5 w-3.5 text-slate-600" />
+                <Download className="h-3.5 w-3.5 text-neutral-600 dark:text-neutral-400" />
                 Exportar CSV
               </button>
             )}
@@ -190,7 +199,7 @@ export function ExplorerView({
             value={searchCol}
             onChange={(e) => setSearchCol(e.target.value)}
             aria-label="Columna de filtrado"
-            className="h-10 rounded-lg border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-800 focus:border-red-700 focus:outline-none sm:w-52"
+            className="h-10 rounded-lg border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-800 focus:border-red-700 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 sm:w-52"
           >
             {columns.map((col) => (
               <option key={col.name} value={col.name}>
@@ -200,7 +209,7 @@ export function ExplorerView({
           </select>
 
           <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400 dark:text-neutral-500" />
             <input
               type="text"
               value={searchInput}
@@ -210,14 +219,17 @@ export function ExplorerView({
                   ? `Prefijo de ${searchCol}...`
                   : `Buscar texto en ${searchCol}...`
               }
-              className="h-10 w-full rounded-lg border border-neutral-300 bg-white pl-9 pr-3 text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-red-700 focus:outline-none focus:ring-2 focus:ring-red-700/15"
+              className="h-10 w-full rounded-lg border border-neutral-300 bg-white pl-9 pr-3 text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-red-700 focus:outline-none focus:ring-2 focus:ring-red-700/15 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:placeholder:text-neutral-500"
             />
           </div>
 
           <button
             type="submit"
-            className="h-10 rounded-lg px-4 text-xs font-medium text-white transition-opacity hover:opacity-95 whitespace-nowrap shrink-0"
-            style={{ backgroundColor: settings.primaryButtonColor }}
+            className="h-10 rounded-lg px-4 text-xs font-medium transition-opacity hover:opacity-95 whitespace-nowrap shrink-0"
+            style={{
+              backgroundColor: adaptedColors.primaryButtonColor,
+              color: adaptedColors.primaryButtonTextColor,
+            }}
           >
             Aplicar filtro
           </button>
@@ -230,7 +242,7 @@ export function ExplorerView({
                 setAppliedSearch('');
                 setPage(1);
               }}
-              className="h-10 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="h-10 rounded-lg border border-neutral-300 bg-white px-3.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
             >
               Limpiar
             </button>
@@ -241,17 +253,23 @@ export function ExplorerView({
       {error && (
         <div
           role="alert"
-          className="rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800"
+          className="rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
         >
           {error}
         </div>
       )}
 
-      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <section
+        className="overflow-hidden rounded-xl border"
+        style={{
+          backgroundColor: adaptedColors.cardBgColor,
+          borderColor: adaptedColors.borderColor,
+        }}
+      >
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+              <tr className="border-b border-neutral-200 bg-neutral-50 text-xs font-medium text-neutral-600 dark:border-neutral-800 dark:bg-neutral-950/60 dark:text-neutral-400">
                 {columns.map((col) => (
                   <th key={col.name} className="px-4 py-3 whitespace-nowrap">
                     {formatFieldLabel(col.name, settings.fieldLabels)}
@@ -260,13 +278,13 @@ export function ExplorerView({
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200">
+            <tbody className="divide-y divide-neutral-200 dark:divide-neutral-800">
               {loading &&
                 Array.from({ length: 8 }).map((_, idx) => (
                   <tr key={idx}>
                     {columns.map((col) => (
                       <td key={col.name} className="px-4 py-3">
-                        <div className="h-4 w-24 animate-pulse rounded bg-slate-100" />
+                        <div className="h-4 w-24 animate-pulse rounded bg-neutral-100 dark:bg-neutral-800" />
                       </td>
                     ))}
                   </tr>
@@ -276,7 +294,7 @@ export function ExplorerView({
                 <tr>
                   <td
                     colSpan={Math.max(columns.length, 1)}
-                    className="px-6 py-12 text-center text-sm text-slate-500"
+                    className="px-6 py-12 text-center text-sm text-neutral-500 dark:text-neutral-400"
                   >
                     No hay registros que coincidan con el criterio actual.
                   </td>
@@ -288,14 +306,14 @@ export function ExplorerView({
                 data.items.map((row, rowIdx) => (
                   <tr
                     key={`${String(cedulaColumn ? row[cedulaColumn] : rowIdx)}-${rowIdx}`}
-                    className="transition-colors hover:bg-red-50/40"
+                    className="transition-colors hover:bg-red-50/40 dark:hover:bg-neutral-800/40"
                   >
                     {columns.map((col) => (
                       <td
                         key={col.name}
-                        className={`px-4 py-2.5 text-slate-800 whitespace-nowrap max-w-[260px] truncate ${
+                        className={`px-4 py-2.5 text-neutral-800 dark:text-neutral-200 whitespace-nowrap max-w-[260px] truncate ${
                           isNumericColumn(col, cedulaColumn)
-                            ? 'font-mono tabular-nums font-medium text-slate-900'
+                            ? 'font-mono tabular-nums font-medium text-neutral-900 dark:text-neutral-100'
                             : ''
                         }`}
                       >
@@ -308,8 +326,8 @@ export function ExplorerView({
           </table>
         </div>
 
-        <div className="flex flex-col gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-3 text-xs text-slate-600">
+        <div className="flex flex-col gap-3 border-t border-neutral-200 bg-neutral-50 px-4 py-3 dark:border-neutral-800 dark:bg-neutral-950/60 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3 text-xs text-neutral-600 dark:text-neutral-400">
             <label htmlFor="page-size-select" className="whitespace-nowrap">
               Filas por página
             </label>
@@ -320,7 +338,7 @@ export function ExplorerView({
                 setPageSize(Number(e.target.value));
                 setPage(1);
               }}
-              className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800"
+              className="h-8 rounded-md border border-neutral-300 bg-white px-2 text-xs text-neutral-800 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
             >
               <option value={10}>10</option>
               <option value={25}>25</option>
@@ -339,7 +357,7 @@ export function ExplorerView({
               type="button"
               disabled={loading || page <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               Anterior
@@ -348,7 +366,7 @@ export function ExplorerView({
               type="button"
               disabled={loading || !data || page >= data.totalPages}
               onClick={() => setPage((p) => p + 1)}
-              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
             >
               Siguiente
               <ChevronRight className="h-3.5 w-3.5" />

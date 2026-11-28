@@ -17,13 +17,17 @@ import { ConnectionNotice } from './components/ConnectionNotice';
 import { ExplorerView } from './components/ExplorerView';
 import { LookupView } from './components/LookupView';
 import { SchemaView } from './components/SchemaView';
+import { ThemeSwitcher } from './components/ThemeSwitcher';
 import type {
   ActiveTab,
   AppUser,
   AuthStateResponse,
   PadronStatus,
+  ResolvedTheme,
   SiteSettings,
+  ThemePreference,
 } from './types/padron';
+import { adaptSettingsForTheme } from './utils/themeColors';
 
 const DEFAULT_SETTINGS: SiteSettings = {
   organizationLabel: 'ANR - Partido Colorado',
@@ -59,6 +63,20 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   admin: 'Administración',
 };
 
+const THEME_STORAGE_KEY = 'padron_theme_mode';
+
+function readStoredThemePreference(): ThemePreference {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw === 'light' || raw === 'dark' || raw === 'system') {
+      return raw;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'system';
+}
+
 export default function App() {
   const [authToken, setAuthToken] = useState<string>('');
   const [authUser, setAuthUser] = useState<AppUser | null>(null);
@@ -67,11 +85,49 @@ export default function App() {
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
 
+  const [themePreference, setThemePreference] = useState<ThemePreference>(readStoredThemePreference);
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : false
+  );
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('lookup');
   const [status, setStatus] = useState<PadronStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [activeTable, setActiveTable] = useState<string>('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    setSystemPrefersDark(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const resolvedTheme: ResolvedTheme =
+    themePreference === 'system' ? (systemPrefersDark ? 'dark' : 'light') : themePreference;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, themePreference);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [themePreference]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', resolvedTheme === 'dark');
+    root.style.colorScheme = resolvedTheme;
+  }, [resolvedTheme]);
+
+  const adaptedColors = useMemo(
+    () => adaptSettingsForTheme(settings, resolvedTheme),
+    [settings, resolvedTheme]
+  );
 
   useEffect(() => {
     document.title = settings.mainTitle;
@@ -275,11 +331,17 @@ export default function App() {
     return (
       <div
         className="flex min-h-screen items-center justify-center p-6"
-        style={{ backgroundColor: settings.pageBgColor }}
+        style={{ backgroundColor: adaptedColors.pageBgColor }}
       >
-        <div className="w-full max-w-md rounded-xl border border-neutral-200 bg-white p-6">
-          <div className="h-5 w-48 animate-pulse rounded bg-neutral-200" />
-          <div className="mt-4 h-10 w-full animate-pulse rounded-lg bg-neutral-100" />
+        <div
+          className="w-full max-w-md rounded-xl border p-6"
+          style={{
+            backgroundColor: adaptedColors.cardBgColor,
+            borderColor: adaptedColors.borderColor,
+          }}
+        >
+          <div className="h-5 w-48 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
+          <div className="mt-4 h-10 w-full animate-pulse rounded-lg bg-neutral-100 dark:bg-neutral-800" />
         </div>
       </div>
     );
@@ -289,7 +351,7 @@ export default function App() {
     return (
       <div
         className="min-h-screen p-6 sm:p-10"
-        style={{ backgroundColor: settings.pageBgColor }}
+        style={{ backgroundColor: adaptedColors.pageBgColor }}
       >
         <div className="mx-auto max-w-3xl">
           <ConnectionNotice
@@ -307,6 +369,9 @@ export default function App() {
       <AuthGate
         needsSetup={needsSetup}
         settings={settings}
+        adaptedColors={adaptedColors}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
         onAuthenticated={handleAuthenticated}
       />
     );
@@ -318,17 +383,17 @@ export default function App() {
 
   return (
     <div
-      className="min-h-screen text-neutral-950 lg:flex"
-      style={{ backgroundColor: settings.pageBgColor }}
+      className="min-h-screen text-neutral-950 dark:text-neutral-100 lg:flex"
+      style={{ backgroundColor: adaptedColors.pageBgColor }}
     >
       {/* Desktop Sidebar */}
       <aside
         className="hidden w-64 shrink-0 flex-col border-r border-neutral-800 text-white lg:flex"
-        style={{ backgroundColor: settings.sidebarBgColor }}
+        style={{ backgroundColor: adaptedColors.sidebarBgColor }}
       >
         <div
           className="flex h-12 items-center gap-2.5 px-4"
-          style={{ borderBottom: `2px solid ${settings.coverAccentColor}` }}
+          style={{ borderBottom: `2px solid ${adaptedColors.coverAccentColor}` }}
         >
           <img
             src={
@@ -358,7 +423,14 @@ export default function App() {
                     ? 'text-white'
                     : 'text-neutral-300 hover:bg-white/10 hover:text-white'
                 }`}
-                style={isActive ? { backgroundColor: settings.primaryButtonColor } : undefined}
+                style={
+                  isActive
+                    ? {
+                        backgroundColor: adaptedColors.primaryButtonColor,
+                        color: adaptedColors.primaryButtonTextColor,
+                      }
+                    : undefined
+                }
               >
                 <Icon
                   className={`h-4 w-4 shrink-0 ${
@@ -393,16 +465,27 @@ export default function App() {
         >
           <aside
             className="flex h-full w-64 flex-col border-r border-neutral-800 text-white"
-            style={{ backgroundColor: settings.sidebarBgColor }}
+            style={{ backgroundColor: adaptedColors.sidebarBgColor }}
             onClick={(e) => e.stopPropagation()}
           >
             <div
-              className="flex h-16 items-center justify-between px-5"
-              style={{ borderBottom: `2px solid ${settings.coverAccentColor}` }}
+              className="flex h-12 items-center justify-between px-4"
+              style={{ borderBottom: `2px solid ${adaptedColors.coverAccentColor}` }}
             >
-              <span className="font-display text-sm font-bold text-white truncate">
-                {settings.sidebarBrand}
-              </span>
+              <div className="flex min-w-0 items-center gap-2">
+                <img
+                  src={
+                    settings.faviconImageUrl ||
+                    '/src/assets/images/padron_anr_favicon_1795825954614.jpg'
+                  }
+                  alt="Escudo ANR"
+                  referrerPolicy="no-referrer"
+                  className="h-5 w-5 rounded-sm object-cover shrink-0"
+                />
+                <span className="font-display text-sm font-bold text-white truncate">
+                  {settings.sidebarBrand}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
@@ -426,10 +509,17 @@ export default function App() {
                     }}
                     className={`flex w-full items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm font-medium whitespace-nowrap ${
                       isActive
-                        ? 'text-white'
+                        ? ''
                         : 'text-neutral-300 hover:bg-white/10 hover:text-white'
                     }`}
-                    style={isActive ? { backgroundColor: settings.primaryButtonColor } : undefined}
+                    style={
+                      isActive
+                        ? {
+                            backgroundColor: adaptedColors.primaryButtonColor,
+                            color: adaptedColors.primaryButtonTextColor,
+                          }
+                        : undefined
+                    }
                   >
                     <Icon className="h-4 w-4 shrink-0" />
                     <span>{item.label}</span>
@@ -442,6 +532,12 @@ export default function App() {
               <div className="mt-0.5 font-medium" style={{ color: '#FCA5A5' }}>
                 {settings.sidebarFooterSubtitle}
               </div>
+              <div className="mt-3 border-t border-white/10 pt-2.5 text-neutral-400">
+                <div className="font-medium text-neutral-200 truncate">{authUser.fullName}</div>
+                <div className="font-mono text-[11px] text-neutral-400 truncate">
+                  @{authUser.username} · {authUser.role}
+                </div>
+              </div>
             </div>
           </aside>
         </div>
@@ -450,14 +546,14 @@ export default function App() {
       {/* Main Workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header
-          className="flex h-12 items-center justify-between gap-6 px-4 sm:px-5 lg:px-6"
+          className="flex h-12 items-center justify-between gap-2 px-3 sm:gap-4 sm:px-5 lg:px-6"
           style={{
-            backgroundColor: settings.coverBgColor,
-            color: settings.coverTextColor,
-            borderBottom: `2px solid ${settings.coverAccentColor}`,
+            backgroundColor: adaptedColors.coverBgColor,
+            color: adaptedColors.coverTextColor,
+            borderBottom: `2px solid ${adaptedColors.coverAccentColor}`,
           }}
         >
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -467,55 +563,68 @@ export default function App() {
               <Menu className="h-4 w-4" />
             </button>
 
-            <div className="flex min-w-0 items-center gap-2 text-xs sm:text-sm">
+            <div className="flex min-w-0 items-center gap-1.5 sm:gap-2 text-xs sm:text-sm">
+              <span className="sm:hidden font-semibold truncate">
+                {settings.organizationLabel}
+              </span>
               <span className="hidden sm:inline font-medium truncate">
                 {settings.mainTitle}
               </span>
               <span className="hidden sm:inline opacity-60" aria-hidden="true">
                 /
               </span>
-              <span className="font-medium opacity-85 truncate">
+              <span className="hidden sm:inline font-medium opacity-85 truncate">
                 {TAB_TITLES[activeTab]}
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <ThemeSwitcher preference={themePreference} onChange={setThemePreference} />
+
             {isConnectedWithTable && canExport && (
               <button
                 type="button"
                 onClick={() => void handleExportCurrentTable()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-medium text-white transition-colors hover:bg-white/15 whitespace-nowrap shrink-0"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-2.5 sm:px-3 text-xs font-medium text-white transition-colors hover:bg-white/15 whitespace-nowrap shrink-0"
               >
                 <Download className="h-3.5 w-3.5" style={{ color: '#FCA5A5' }} />
-                Exportar CSV
+                <span className="hidden sm:inline">Exportar CSV</span>
+                <span className="sm:hidden">CSV</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={() => void handleLogout()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/20 bg-white/5 px-2.5 text-xs font-medium text-white/90 transition-colors hover:bg-white/15 whitespace-nowrap shrink-0"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/20 bg-white/5 px-2 sm:px-2.5 text-xs font-medium text-white/90 transition-colors hover:bg-white/15 whitespace-nowrap shrink-0"
             >
               <LogOut className="h-3.5 w-3.5" />
-              Salir
+              <span className="hidden sm:inline">Salir</span>
             </button>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 p-3 sm:p-4 lg:p-5">
+        <main className="mx-auto w-full max-w-6xl flex-1 p-2.5 sm:p-4 lg:p-5">
           {activeTab === 'admin' ? (
             <AdminView
               authToken={authToken}
               currentUser={authUser}
               settings={settings}
+              adaptedColors={adaptedColors}
               columns={status?.columns ?? []}
               onSettingsSaved={(next) => setSettings(next)}
             />
           ) : loadingStatus && !status ? (
-            <div className="rounded-xl border border-neutral-200 bg-white p-5">
-              <div className="h-5 w-56 animate-pulse rounded bg-neutral-200" />
-              <div className="mt-4 h-10 w-full animate-pulse rounded-lg bg-neutral-100" />
+            <div
+              className="rounded-xl border p-5"
+              style={{
+                backgroundColor: adaptedColors.cardBgColor,
+                borderColor: adaptedColors.borderColor,
+              }}
+            >
+              <div className="h-5 w-56 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
+              <div className="mt-4 h-10 w-full animate-pulse rounded-lg bg-neutral-100 dark:bg-neutral-800" />
             </div>
           ) : !status || !status.configured || !status.connected || !activeTable ? (
             <ConnectionNotice
@@ -534,6 +643,7 @@ export default function App() {
                 <LookupView
                   authToken={authToken}
                   settings={settings}
+                  adaptedColors={adaptedColors}
                   status={status}
                   activeTable={activeTable}
                   onGoToSchema={() => setActiveTab('schema')}
@@ -544,6 +654,7 @@ export default function App() {
                 <ExplorerView
                   authToken={authToken}
                   settings={settings}
+                  adaptedColors={adaptedColors}
                   canExport={canExport}
                   status={status}
                   activeTable={activeTable}
@@ -553,6 +664,7 @@ export default function App() {
                 <BatchView
                   authToken={authToken}
                   settings={settings}
+                  adaptedColors={adaptedColors}
                   canExport={canExport}
                   status={status}
                   activeTable={activeTable}
@@ -571,9 +683,15 @@ export default function App() {
           )}
         </main>
 
-        <footer className="border-t border-neutral-200 bg-white/85 px-4 py-2 text-[11px] text-neutral-600 sm:px-5 lg:px-6 flex flex-wrap items-center justify-between gap-2">
+        <footer
+          className="border-t px-3 py-2 text-[10px] text-neutral-600 dark:text-neutral-400 sm:px-5 sm:text-[11px] lg:px-6 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
+          style={{
+            backgroundColor: adaptedColors.cardBgColor,
+            borderColor: adaptedColors.borderColor,
+          }}
+        >
           <span>{settings.footerProgramInfo}</span>
-          <span className="font-medium text-neutral-800">{settings.footerDeveloperInfo}</span>
+          <span className="font-medium text-neutral-800 dark:text-neutral-200">{settings.footerDeveloperInfo}</span>
         </footer>
       </div>
     </div>

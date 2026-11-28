@@ -12,7 +12,6 @@ const PREFERRED_FIELD_PATTERNS: { key: string; match: (norm: string) => boolean 
   { key: 'NOMBRE', match: (n) => n === 'NOMBRE' || n === 'NOMBRES' },
   { key: 'APELLIDO', match: (n) => n === 'APELLIDO' || n === 'APELLIDOS' },
   { key: 'NCEDULA', match: (n) => n === 'NCEDULA' || n === 'CEDULA' },
-  { key: 'DIRECCION', match: (n) => n === 'DIRECCION' || n === 'DOMICILIO' || n === 'DIR' },
   {
     key: 'CFENACI',
     match: (n) =>
@@ -23,13 +22,14 @@ const PREFERRED_FIELD_PATTERNS: { key: string; match: (norm: string) => boolean 
       n === 'FECHANACIMIENTO',
   },
   { key: 'ANO', match: (n) => n === 'ANO' || n === 'ANHO' || n === 'ANIO' },
+  { key: 'DIRECCION', match: (n) => n === 'DIRECCION' || n === 'DOMICILIO' || n === 'DIR' },
   { key: 'PARTIDO', match: (n) => n === 'PARTIDO' },
-  { key: 'SECCIONAL', match: (n) => n === 'SECCIONAL' || n === 'CODSEC' },
   {
     key: 'FECAFIL',
     match: (n) =>
       n === 'FECAFIL' || n === 'FECHAAFIL' || n === 'FECHAAFILIACION' || n === 'AFILIACION',
   },
+  { key: 'SECCIONAL', match: (n) => n === 'SECCIONAL' || n === 'CODSEC' },
 ];
 
 export function sortPadronColumns(
@@ -58,7 +58,7 @@ export function sortPadronColumns(
     takeMatching((c) => rule.match(normalizeColKey(c.name)));
   }
 
-  // Territorial descriptions right after SECCIONAL and FEC AFIL
+  // Territorial descriptions right after FEC AFIL and SECCIONAL
   takeMatching((c) => normalizeColKey(c.name) === 'DEPART');
   takeMatching((c) => normalizeColKey(c.name) === 'DEPARTDES');
   takeMatching((c) => normalizeColKey(c.name) === 'DISTRITO');
@@ -80,6 +80,7 @@ const HIDDEN_FORM_FIELDS = new Set([
   'TIPO',
   'IDNACION',
   'SEXO',
+  'NPARTIDO',
   'DEPART',
   'CODDEP',
   'CODDEPART',
@@ -100,12 +101,16 @@ export function isBoldPersonField(name: string): boolean {
     norm === 'NOMBRE' ||
     norm === 'NOMBRES' ||
     norm === 'APELLIDO' ||
-    norm === 'APELLIDOS'
+    norm === 'APELLIDOS' ||
+    norm === 'NCEDULA' ||
+    norm === 'CEDULA' ||
+    norm === 'PARTIDO'
   );
 }
 
 export function isNPartidoField(name: string): boolean {
-  return normalizeColKey(name) === 'NPARTIDO';
+  const norm = normalizeColKey(name);
+  return norm === 'SECCIONAL' || norm === 'CODSEC' || norm === 'NPARTIDO';
 }
 
 export function getDefaultFieldLabel(name: string): string {

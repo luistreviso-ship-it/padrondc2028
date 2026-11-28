@@ -22,11 +22,13 @@ import type {
   UserRole,
 } from '../types/padron';
 import { getDefaultFieldLabel } from '../utils/format';
+import type { AdaptedSiteColors } from '../utils/themeColors';
 
 interface AdminViewProps {
   authToken: string;
   currentUser: AppUser;
   settings: SiteSettings;
+  adaptedColors: AdaptedSiteColors;
   columns: ColumnInfo[];
   onSettingsSaved: (nextSettings: SiteSettings) => void;
 }
@@ -200,6 +202,7 @@ export function AdminView({
   authToken,
   currentUser,
   settings,
+  adaptedColors,
   columns,
   onSettingsSaved,
 }: AdminViewProps) {
@@ -386,6 +389,7 @@ export function AdminView({
         : [
             'NOMBRE',
             'APELLIDO',
+            'N_CEDULA',
             'DIRECCION',
             'C_FENACI',
             'ANO',
@@ -394,7 +398,6 @@ export function AdminView({
             'FEC_AFIL',
             'DEPART_DES',
             'DISTRITO_DES',
-            'N_PARTIDO',
           ].map((name, cid) => ({
             cid,
             name,
@@ -482,13 +485,19 @@ export function AdminView({
 
   return (
     <div className="space-y-6">
-      <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
+      <section
+        className="overflow-hidden rounded-xl border"
+        style={{
+          backgroundColor: adaptedColors.cardBgColor,
+          borderColor: adaptedColors.borderColor,
+        }}
+      >
         <div
           className="px-6 py-5"
           style={{
-            backgroundColor: settings.coverBgColor,
-            color: settings.coverTextColor,
-            borderBottom: `3px solid ${settings.coverAccentColor}`,
+            backgroundColor: adaptedColors.coverBgColor,
+            color: adaptedColors.coverTextColor,
+            borderBottom: `3px solid ${adaptedColors.coverAccentColor}`,
           }}
         >
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -537,18 +546,21 @@ export function AdminView({
         <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-neutral-950">
+              <h2 className="text-base font-semibold text-neutral-950 dark:text-neutral-100">
                 Usuarios registrados ({users.length})
               </h2>
-              <p className="text-xs text-neutral-500">
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
                 Define quién puede consultar por N_CEDULA, usar el explorador, lotes o exportar CSV.
               </p>
             </div>
             <button
               type="button"
               onClick={openCreateUser}
-              className="inline-flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-medium text-white transition-opacity hover:opacity-95 whitespace-nowrap shrink-0"
-              style={{ backgroundColor: settings.primaryButtonColor }}
+              className="inline-flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-medium transition-opacity hover:opacity-95 whitespace-nowrap shrink-0"
+              style={{
+                backgroundColor: adaptedColors.primaryButtonColor,
+                color: adaptedColors.primaryButtonTextColor,
+              }}
             >
               <Plus className="h-4 w-4" />
               Nuevo usuario
@@ -556,8 +568,8 @@ export function AdminView({
           </div>
 
           {userNotice && (
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
-              <Check className="h-4 w-4 text-emerald-700 shrink-0" />
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+              <Check className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
               <span>{userNotice}</span>
             </div>
           )}
@@ -565,9 +577,9 @@ export function AdminView({
           {userError && (
             <div
               role="alert"
-              className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-900"
+              className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
             >
-              <AlertCircle className="h-4 w-4 text-red-700 shrink-0" />
+              <AlertCircle className="h-4 w-4 text-red-700 dark:text-red-400 shrink-0" />
               <span>{userError}</span>
             </div>
           )}
@@ -575,11 +587,15 @@ export function AdminView({
           {showUserForm && (
             <form
               onSubmit={handleUserSubmit}
-              className="rounded-xl border border-neutral-200 bg-white p-6 space-y-5"
+              className="rounded-xl border p-6 space-y-5"
+              style={{
+                backgroundColor: adaptedColors.cardBgColor,
+                borderColor: adaptedColors.borderColor,
+              }}
             >
-              <div className="flex items-center justify-between border-b border-neutral-200 pb-3">
-                <div className="flex items-center gap-2 text-sm font-semibold text-neutral-950">
-                  <Shield className="h-4 w-4 text-red-700" />
+              <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-neutral-950 dark:text-neutral-100">
+                  <Shield className="h-4 w-4 text-red-700 dark:text-red-400" />
                   <span>
                     {editingUser ? `Editar usuario: ${editingUser.username}` : 'Crear nuevo usuario'}
                   </span>
@@ -590,7 +606,7 @@ export function AdminView({
                     setShowUserForm(false);
                     setEditingUser(null);
                   }}
-                  className="rounded p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
+                  className="rounded p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -598,7 +614,7 @@ export function AdminView({
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700">Usuario</label>
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">Usuario</label>
                   <input
                     type="text"
                     required
@@ -606,24 +622,24 @@ export function AdminView({
                     value={formUsername}
                     onChange={(e) => setFormUsername(e.target.value)}
                     placeholder="ej. operador1"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 disabled:bg-neutral-100 disabled:text-neutral-500"
+                    className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 disabled:bg-neutral-100 disabled:text-neutral-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:disabled:bg-neutral-800 dark:disabled:text-neutral-400"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700">Nombre completo</label>
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">Nombre completo</label>
                   <input
                     type="text"
                     required
                     value={formFullName}
                     onChange={(e) => setFormFullName(e.target.value)}
                     placeholder="Nombre y Apellido"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                    className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700">
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                     {editingUser ? 'Nueva contraseña (opcional)' : 'Contraseña'}
                   </label>
                   <input
@@ -635,16 +651,16 @@ export function AdminView({
                     placeholder={
                       editingUser ? 'Dejar vacío para mantener la actual' : 'Mínimo 6 caracteres'
                     }
-                    className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                    className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700">Rol de acceso</label>
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">Rol de acceso</label>
                   <select
                     value={formRole}
                     onChange={(e) => handleRoleChange(e.target.value as UserRole)}
-                    className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                    className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                   >
                     <option value="consultor">Consultor (Solo consulta N_CEDULA)</option>
                     <option value="supervisor">Supervisor (Consulta, Explorador, Lote y CSV)</option>
@@ -655,7 +671,7 @@ export function AdminView({
               </div>
 
               <div>
-                <div className="text-xs font-medium text-neutral-700">
+                <div className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Permisos asignados para consultas y administración
                 </div>
                 <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -666,8 +682,8 @@ export function AdminView({
                         key={perm.key}
                         className={`flex items-start gap-2.5 rounded-lg border p-3 text-xs transition-colors ${
                           checked
-                            ? 'border-neutral-300 bg-neutral-50'
-                            : 'border-neutral-200 bg-white'
+                            ? 'border-neutral-300 bg-neutral-50 dark:border-neutral-600 dark:bg-neutral-800/70'
+                            : 'border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-950/60'
                         } ${formRole === 'admin' ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'}`}
                       >
                         <input
@@ -678,8 +694,8 @@ export function AdminView({
                           className="mt-0.5 h-4 w-4 accent-red-700"
                         />
                         <div>
-                          <div className="font-semibold text-neutral-900">{perm.label}</div>
-                          <div className="mt-0.5 text-neutral-500">{perm.description}</div>
+                          <div className="font-semibold text-neutral-900 dark:text-neutral-100">{perm.label}</div>
+                          <div className="mt-0.5 text-neutral-500 dark:text-neutral-400">{perm.description}</div>
                         </div>
                       </label>
                     );
@@ -687,7 +703,7 @@ export function AdminView({
                 </div>
               </div>
 
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-neutral-800 cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-neutral-800 dark:text-neutral-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={formActive}
@@ -697,22 +713,25 @@ export function AdminView({
                 Cuenta activa (puede iniciar sesión)
               </label>
 
-              <div className="flex items-center justify-end gap-2.5 border-t border-neutral-200 pt-4">
+              <div className="flex items-center justify-end gap-2.5 border-t border-neutral-200 dark:border-neutral-800 pt-4">
                 <button
                   type="button"
                   onClick={() => {
                     setShowUserForm(false);
                     setEditingUser(null);
                   }}
-                  className="h-9 rounded-lg border border-neutral-300 bg-white px-4 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                  className="h-9 rounded-lg border border-neutral-300 bg-white px-4 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={savingUser}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg px-4 text-xs font-medium text-white transition-opacity hover:opacity-95 disabled:opacity-50"
-                  style={{ backgroundColor: settings.primaryButtonColor }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg px-4 text-xs font-medium transition-opacity hover:opacity-95 disabled:opacity-50"
+                  style={{
+                    backgroundColor: adaptedColors.primaryButtonColor,
+                    color: adaptedColors.primaryButtonTextColor,
+                  }}
                 >
                   <Save className="h-3.5 w-3.5" />
                   {savingUser ? 'Guardando...' : editingUser ? 'Guardar cambios' : 'Crear usuario'}
@@ -721,11 +740,17 @@ export function AdminView({
             </form>
           )}
 
-          <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
+          <section
+            className="overflow-hidden rounded-xl border"
+            style={{
+              backgroundColor: adaptedColors.cardBgColor,
+              borderColor: adaptedColors.borderColor,
+            }}
+          >
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
-                  <tr className="border-b border-neutral-200 bg-neutral-50 text-xs font-medium text-neutral-600">
+                  <tr className="border-b border-neutral-200 bg-neutral-50 text-xs font-medium text-neutral-600 dark:border-neutral-800 dark:bg-neutral-950/60 dark:text-neutral-400">
                     <th className="px-4 py-3 whitespace-nowrap">Usuario</th>
                     <th className="px-4 py-3 whitespace-nowrap">Nombre</th>
                     <th className="px-4 py-3 whitespace-nowrap">Rol</th>
@@ -734,16 +759,16 @@ export function AdminView({
                     <th className="px-4 py-3 text-right whitespace-nowrap">Acciones</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-neutral-200">
+                <tbody className="divide-y divide-neutral-200 dark:divide-neutral-800">
                   {loadingUsers ? (
                     <tr>
-                      <td colSpan={6} className="px-4 py-8 text-center text-xs text-neutral-500">
+                      <td colSpan={6} className="px-4 py-8 text-center text-xs text-neutral-500 dark:text-neutral-400">
                         Cargando usuarios...
                       </td>
                     </tr>
                   ) : users.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-4 py-8 text-center text-xs text-neutral-500">
+                      <td colSpan={6} className="px-4 py-8 text-center text-xs text-neutral-500 dark:text-neutral-400">
                         No hay usuarios registrados.
                       </td>
                     </tr>
@@ -754,23 +779,25 @@ export function AdminView({
                       ).map((p) => p.label);
 
                       return (
-                        <tr key={u.id} className="hover:bg-neutral-50/70">
-                          <td className="px-4 py-3 font-mono text-xs font-semibold text-neutral-950 whitespace-nowrap">
+                        <tr key={u.id} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/40">
+                          <td className="px-4 py-3 font-mono text-xs font-semibold text-neutral-950 dark:text-neutral-100 whitespace-nowrap">
                             {u.username}
                           </td>
-                          <td className="px-4 py-3 text-sm text-neutral-900 whitespace-nowrap">
+                          <td className="px-4 py-3 text-sm text-neutral-900 dark:text-neutral-200 whitespace-nowrap">
                             {u.fullName}
                           </td>
-                          <td className="px-4 py-3 text-xs font-medium text-neutral-800 whitespace-nowrap">
+                          <td className="px-4 py-3 text-xs font-medium text-neutral-800 dark:text-neutral-200 whitespace-nowrap">
                             {ROLE_LABELS[u.role]}
                           </td>
-                          <td className="px-4 py-3 text-xs text-neutral-600 max-w-xs">
+                          <td className="px-4 py-3 text-xs text-neutral-600 dark:text-neutral-400 max-w-xs">
                             {activePermNames.join(' · ') || 'Sin permisos'}
                           </td>
                           <td className="px-4 py-3 text-xs whitespace-nowrap">
                             <span
                               className={
-                                u.active ? 'font-medium text-emerald-700' : 'font-medium text-neutral-400'
+                                u.active
+                                  ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                                  : 'font-medium text-neutral-400 dark:text-neutral-500'
                               }
                             >
                               {u.active ? 'Activo' : 'Inactivo'}
@@ -781,7 +808,7 @@ export function AdminView({
                               <button
                                 type="button"
                                 onClick={() => openEditUser(u)}
-                                className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+                                className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
                               >
                                 <Pencil className="h-3 w-3" />
                                 Editar
@@ -800,7 +827,7 @@ export function AdminView({
                                     <button
                                       type="button"
                                       onClick={() => setConfirmDeleteId(null)}
-                                      className="rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-xs text-neutral-700 hover:bg-neutral-50"
+                                      className="rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-xs text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
                                     >
                                       Cancelar
                                     </button>
@@ -809,7 +836,7 @@ export function AdminView({
                                   <button
                                     type="button"
                                     onClick={() => setConfirmDeleteId(u.id)}
-                                    className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                                    className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:bg-neutral-900 dark:text-red-400 dark:hover:bg-red-950/40"
                                   >
                                     <Trash2 className="h-3 w-3" />
                                     Eliminar
@@ -832,8 +859,8 @@ export function AdminView({
       {subTab === 'appearance' && canCustomizeSite && (
         <form onSubmit={handleSaveSettings} className="space-y-6">
           {settingsNotice && (
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
-              <Check className="h-4 w-4 text-emerald-700 shrink-0" />
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+              <Check className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
               <span>{settingsNotice}</span>
             </div>
           )}
@@ -841,28 +868,34 @@ export function AdminView({
           {settingsError && (
             <div
               role="alert"
-              className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-900"
+              className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
             >
-              <AlertCircle className="h-4 w-4 text-red-700 shrink-0" />
+              <AlertCircle className="h-4 w-4 text-red-700 dark:text-red-400 shrink-0" />
               <span>{settingsError}</span>
             </div>
           )}
 
           {/* Titles section */}
-          <section className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-3">
+          <section
+            className="rounded-xl border p-6 space-y-4"
+            style={{
+              backgroundColor: adaptedColors.cardBgColor,
+              borderColor: adaptedColors.borderColor,
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-800 pb-3">
               <div>
-                <h2 className="text-base font-semibold text-neutral-950">
+                <h2 className="text-base font-semibold text-neutral-950 dark:text-neutral-100">
                   Títulos de Portada y Página Principal
                 </h2>
-                <p className="text-xs text-neutral-500">
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
                   Personaliza los encabezados de la portada de acceso, barra lateral y formulario.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={handleResetDefaults}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Restaurar valores
@@ -871,7 +904,7 @@ export function AdminView({
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Organización / Partido
                 </label>
                 <input
@@ -880,12 +913,12 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, organizationLabel: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Movimiento / Referente
                 </label>
                 <input
@@ -894,12 +927,12 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, movementLabel: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Título principal (Portada y Encabezado)
                 </label>
                 <input
@@ -908,12 +941,12 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, mainTitle: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Subtítulo descriptivo
                 </label>
                 <input
@@ -922,12 +955,12 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, subtitle: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Título de sección de consulta
                 </label>
                 <input
@@ -936,12 +969,12 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, lookupSectionTitle: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Marca en barra lateral
                 </label>
                 <input
@@ -950,12 +983,12 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, sidebarBrand: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Texto del botón consultar
                 </label>
                 <input
@@ -964,12 +997,12 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, lookupButtonText: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Pie lateral (Título)
                 </label>
                 <input
@@ -978,12 +1011,12 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, sidebarFooterTitle: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Pie lateral (Subtítulo)
                 </label>
                 <input
@@ -992,12 +1025,12 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, sidebarFooterSubtitle: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Texto de ayuda en buscador N_CEDULA
                 </label>
                 <input
@@ -1006,12 +1039,12 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, searchPlaceholder: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Pie de página: Datos del programa
                 </label>
                 <input
@@ -1020,12 +1053,12 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, footerProgramInfo: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-700">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                   Pie de página: Datos del desarrollador
                 </label>
                 <input
@@ -1034,29 +1067,35 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, footerDeveloperInfo: e.target.value }))
                   }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>
             </div>
           </section>
 
           {/* Banner & Favicon section */}
-          <section className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4">
-            <div className="border-b border-neutral-200 pb-3">
-              <h2 className="text-base font-semibold text-neutral-950">
+          <section
+            className="rounded-xl border p-6 space-y-4"
+            style={{
+              backgroundColor: adaptedColors.cardBgColor,
+              borderColor: adaptedColors.borderColor,
+            }}
+          >
+            <div className="border-b border-neutral-200 dark:border-neutral-800 pb-3">
+              <h2 className="text-base font-semibold text-neutral-950 dark:text-neutral-100">
                 Banner del Candidato y Favicon
               </h2>
-              <p className="text-xs text-neutral-500">
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
                 Sube una imagen desde tu dispositivo o pega una URL directa (PNG, JPG o WEBP) para actualizar la portada y el ícono del navegador.
               </p>
             </div>
 
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
               {/* Banner editor */}
-              <div className="rounded-lg border border-neutral-200 p-4 space-y-3">
+              <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900">
-                    <ImageIcon className="h-4 w-4 text-red-700" />
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                    <ImageIcon className="h-4 w-4 text-red-700 dark:text-red-400" />
                     Banner del Candidato
                   </span>
                   <button
@@ -1067,14 +1106,14 @@ export function AdminView({
                         bannerImageUrl: DEFAULT_TITLES_RESET.bannerImageUrl,
                       }))
                     }
-                    className="text-xs font-medium text-neutral-600 underline underline-offset-4 hover:text-neutral-950"
+                    className="text-xs font-medium text-neutral-600 underline underline-offset-4 hover:text-neutral-950 dark:text-neutral-400 dark:hover:text-neutral-100"
                   >
                     Restaurar original
                   </button>
                 </div>
 
                 <div
-                  className="relative h-28 overflow-hidden rounded-lg border border-neutral-200"
+                  className="relative h-28 overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800"
                   style={{ backgroundColor: draftSettings.coverBgColor }}
                 >
                   <img
@@ -1086,7 +1125,7 @@ export function AdminView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50">
+                  <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800">
                     <Upload className="h-3.5 w-3.5" />
                     Subir imagen de banner
                     <input
@@ -1099,7 +1138,7 @@ export function AdminView({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-medium text-neutral-600">
+                  <label className="block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                     O URL de imagen del banner
                   </label>
                   <input
@@ -1117,16 +1156,16 @@ export function AdminView({
                     onChange={(e) =>
                       setDraftSettings((s) => ({ ...s, bannerImageUrl: e.target.value }))
                     }
-                    className="mt-1 h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 font-mono text-xs text-neutral-900"
+                    className="mt-1 h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 font-mono text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                   />
                 </div>
               </div>
 
               {/* Favicon editor */}
-              <div className="rounded-lg border border-neutral-200 p-4 space-y-3">
+              <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900">
-                    <ImageIcon className="h-4 w-4 text-red-700" />
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                    <ImageIcon className="h-4 w-4 text-red-700 dark:text-red-400" />
                     Favicon e Ícono Institucional
                   </span>
                   <button
@@ -1137,14 +1176,14 @@ export function AdminView({
                         faviconImageUrl: DEFAULT_TITLES_RESET.faviconImageUrl,
                       }))
                     }
-                    className="text-xs font-medium text-neutral-600 underline underline-offset-4 hover:text-neutral-950"
+                    className="text-xs font-medium text-neutral-600 underline underline-offset-4 hover:text-neutral-950 dark:text-neutral-400 dark:hover:text-neutral-100"
                   >
                     Restaurar original
                   </button>
                 </div>
 
                 <div className="flex items-center gap-4">
-                  <div className="flex h-20 w-20 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 bg-neutral-950 p-1.5 shrink-0">
+                  <div className="flex h-20 w-20 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-950 p-1.5 shrink-0">
                     <img
                       src={draftSettings.faviconImageUrl}
                       alt="Vista previa favicon"
@@ -1152,9 +1191,9 @@ export function AdminView({
                       className="h-full w-full rounded object-cover"
                     />
                   </div>
-                  <div className="space-y-2 text-xs text-neutral-600">
+                  <div className="space-y-2 text-xs text-neutral-600 dark:text-neutral-400">
                     <p>Se aplica en la pestaña del navegador y en la barra lateral.</p>
-                    <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50">
+                    <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800">
                       <Upload className="h-3.5 w-3.5" />
                       Subir imagen de favicon
                       <input
@@ -1168,7 +1207,7 @@ export function AdminView({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-medium text-neutral-600">
+                  <label className="block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                     O URL de imagen del favicon
                   </label>
                   <input
@@ -1186,7 +1225,7 @@ export function AdminView({
                     onChange={(e) =>
                       setDraftSettings((s) => ({ ...s, faviconImageUrl: e.target.value }))
                     }
-                    className="mt-1 h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 font-mono text-xs text-neutral-900"
+                    className="mt-1 h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 font-mono text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                   />
                 </div>
               </div>
@@ -1194,14 +1233,20 @@ export function AdminView({
           </section>
 
           {/* Colors section */}
-          <section className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 pb-3">
+          <section
+            className="rounded-xl border p-6 space-y-4"
+            style={{
+              backgroundColor: adaptedColors.cardBgColor,
+              borderColor: adaptedColors.borderColor,
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 dark:border-neutral-800 pb-3">
               <div>
-                <h2 className="text-base font-semibold text-neutral-950">
+                <h2 className="text-base font-semibold text-neutral-950 dark:text-neutral-100">
                   Colores de Portada y Página Principal
                 </h2>
-                <p className="text-xs text-neutral-500">
-                  Elige una paleta rápida o ajusta cada color individualmente.
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                  Elige una paleta rápida o ajusta cada color. Se adaptan automáticamente al modo claro y oscuro.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -1215,10 +1260,10 @@ export function AdminView({
                         ...preset.colors,
                       }))
                     }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
                   >
                     <span
-                      className="h-3 w-3 rounded-sm border border-black/15"
+                      className="h-3 w-3 rounded-sm border border-black/15 dark:border-white/20"
                       style={{ backgroundColor: preset.colors.coverAccentColor }}
                     />
                     {preset.name}
@@ -1237,11 +1282,11 @@ export function AdminView({
                   { key: 'pageBgColor', label: 'Fondo Página Principal' },
                   { key: 'cardBgColor', label: 'Fondo Tarjetas' },
                   { key: 'primaryButtonColor', label: 'Color Botones Principales' },
-                  { key: 'nPartidoColor', label: 'Color Campo N PARTIDO' },
+                  { key: 'nPartidoColor', label: 'Color Campo SECCIONAL' },
                 ] as const
               ).map(({ key, label }) => (
-                <div key={key} className="rounded-lg border border-neutral-200 p-3">
-                  <label className="block text-xs font-medium text-neutral-700">{label}</label>
+                <div key={key} className="rounded-lg border border-neutral-200 dark:border-neutral-800 p-3">
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">{label}</label>
                   <div className="mt-2 flex items-center gap-2">
                     <input
                       type="color"
@@ -1249,7 +1294,7 @@ export function AdminView({
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, [key]: e.target.value.toUpperCase() }))
                       }
-                      className="h-9 w-11 cursor-pointer rounded border border-neutral-300 bg-white p-0.5"
+                      className="h-9 w-11 cursor-pointer rounded border border-neutral-300 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-900"
                     />
                     <input
                       type="text"
@@ -1257,7 +1302,7 @@ export function AdminView({
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, [key]: e.target.value }))
                       }
-                      className="h-9 flex-1 rounded-md border border-neutral-300 px-2.5 font-mono text-xs uppercase text-neutral-900"
+                      className="h-9 flex-1 rounded-md border border-neutral-300 bg-white px-2.5 font-mono text-xs uppercase text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                     />
                   </div>
                 </div>
@@ -1266,12 +1311,18 @@ export function AdminView({
           </section>
 
           {/* Field Labels section */}
-          <section className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4">
-            <div className="border-b border-neutral-200 pb-3">
-              <h2 className="text-base font-semibold text-neutral-950">
+          <section
+            className="rounded-xl border p-6 space-y-4"
+            style={{
+              backgroundColor: adaptedColors.cardBgColor,
+              borderColor: adaptedColors.borderColor,
+            }}
+          >
+            <div className="border-b border-neutral-200 dark:border-neutral-800 pb-3">
+              <h2 className="text-base font-semibold text-neutral-950 dark:text-neutral-100">
                 Títulos de los Campos
               </h2>
-              <p className="text-xs text-neutral-500">
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
                 Cambia cómo se muestran los nombres de los campos en el formulario de consulta, ficha y tablas.
               </p>
             </div>
@@ -1281,10 +1332,10 @@ export function AdminView({
                 const defaultLabel = getDefaultFieldLabel(col.name);
                 const customVal = draftSettings.fieldLabels[col.name] ?? '';
                 return (
-                  <div key={col.name} className="rounded-lg border border-neutral-200 p-3">
+                  <div key={col.name} className="rounded-lg border border-neutral-200 dark:border-neutral-800 p-3">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-mono font-semibold text-neutral-800">{col.name}</span>
-                      <span className="text-neutral-400">Por defecto: {defaultLabel}</span>
+                      <span className="font-mono font-semibold text-neutral-800 dark:text-neutral-200">{col.name}</span>
+                      <span className="text-neutral-400 dark:text-neutral-500">Por defecto: {defaultLabel}</span>
                     </div>
                     <input
                       type="text"
@@ -1302,7 +1353,7 @@ export function AdminView({
                           return { ...s, fieldLabels: nextLabels };
                         });
                       }}
-                      className="mt-2 h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-sm text-neutral-950 placeholder:text-neutral-400"
+                      className="mt-2 h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-sm text-neutral-950 placeholder:text-neutral-400 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:placeholder:text-neutral-500"
                     />
                   </div>
                 );
@@ -1314,8 +1365,11 @@ export function AdminView({
             <button
               type="submit"
               disabled={savingSettings}
-              className="inline-flex h-11 items-center gap-2 rounded-lg px-6 text-sm font-medium text-white transition-opacity hover:opacity-95 disabled:opacity-50"
-              style={{ backgroundColor: draftSettings.primaryButtonColor }}
+              className="inline-flex h-11 items-center gap-2 rounded-lg px-6 text-sm font-medium transition-opacity hover:opacity-95 disabled:opacity-50"
+              style={{
+                backgroundColor: adaptedColors.primaryButtonColor,
+                color: adaptedColors.primaryButtonTextColor,
+              }}
             >
               <Save className="h-4 w-4" />
               {savingSettings ? 'Guardando configuración...' : 'Guardar cambios'}

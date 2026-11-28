@@ -6,6 +6,7 @@ import {
   isNPartidoField,
   normalizeColKey,
 } from './format';
+import { adaptSettingsForTheme } from './themeColors';
 
 export interface AffiliatePngField {
   col: ColumnInfo;
@@ -13,6 +14,49 @@ export interface AffiliatePngField {
   value: string;
   isBoldPerson: boolean;
   isNPartido: boolean;
+  units: number; // out of 12
+}
+
+function getPngFieldUnits(norm: string): number {
+  if (norm === 'NOMBRE' || norm === 'NOMBRES' || norm === 'APELLIDO' || norm === 'APELLIDOS') {
+    return 6;
+  }
+  if (norm === 'NCEDULA' || norm === 'CEDULA') {
+    return 4;
+  }
+  if (
+    norm === 'CFENACI' ||
+    norm === 'FENACI' ||
+    norm === 'FECHANAC' ||
+    norm === 'FECNAC' ||
+    norm === 'FECHANACIMIENTO'
+  ) {
+    return 5;
+  }
+  if (norm === 'ANO' || norm === 'ANHO' || norm === 'ANIO') {
+    return 3;
+  }
+  if (norm === 'DIRECCION' || norm === 'DOMICILIO' || norm === 'DIR') {
+    return 12;
+  }
+  if (norm === 'PARTIDO') {
+    return 4;
+  }
+  if (
+    norm === 'FECAFIL' ||
+    norm === 'FECHAAFIL' ||
+    norm === 'FECHAAFILIACION' ||
+    norm === 'AFILIACION'
+  ) {
+    return 5;
+  }
+  if (norm === 'SECCIONAL' || norm === 'CODSEC') {
+    return 3;
+  }
+  if (norm === 'DEPARTDES' || norm === 'DEPARTAMENTO' || norm === 'DISTRITODES' || norm === 'DISTRITO') {
+    return 6;
+  }
+  return 6;
 }
 
 export function buildAffiliatePngFields(
@@ -28,12 +72,15 @@ export function buildAffiliatePngFields(
     } else if (norm === 'DISTRITODES') {
       rawVal = record.DISTRITO_NOMBRE ?? record.DISTRITO_DES ?? 'SIN DISTRITO';
     }
+    const formattedValue = formatCellValue(rawVal);
+
     return {
       col,
       label: formatFieldLabel(col.name, settings.fieldLabels),
-      value: formatCellValue(rawVal),
+      value: formattedValue,
       isBoldPerson: isBoldPersonField(col.name),
       isNPartido: isNPartidoField(col.name),
+      units: getPngFieldUnits(norm),
     };
   });
 }
@@ -44,18 +91,38 @@ function wrapLines(
   maxWidth: number,
   maxLines = 2
 ): string[] {
-  const words = text.split(/\s+/);
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return ['—'];
   const lines: string[] = [];
   let current = '';
 
-  for (const word of words) {
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
     const test = current ? `${current} ${word}` : word;
     if (ctx.measureText(test).width <= maxWidth) {
       current = test;
     } else {
-      if (current) lines.push(current);
-      current = word;
-      if (lines.length === maxLines - 1) break;
+      if (current) {
+        if (lines.length === maxLines - 1) {
+          let clipped = current;
+          while (clipped.length > 3 && ctx.measureText(`${clipped}…`).width > maxWidth) {
+            clipped = clipped.slice(0, -1);
+          }
+          lines.push(`${clipped}…`);
+          current = '';
+          break;
+        }
+        lines.push(current);
+        current = word;
+      } else {
+        let clipped = word;
+        while (clipped.length > 3 && ctx.measureText(`${clipped}…`).width > maxWidth) {
+          clipped = clipped.slice(0, -1);
+        }
+        lines.push(`${clipped}…`);
+        current = '';
+        if (lines.length === maxLines) break;
+      }
     }
   }
   if (current && lines.length < maxLines) {
@@ -64,21 +131,91 @@ function wrapLines(
   return lines.length > 0 ? lines : ['—'];
 }
 
+interface LayoutCell {
+  field: AffiliatePngField;
+  units: number;
+  lines: string[];
+}
+
+interface LayoutRow {
+  cells: LayoutCell[];
+  height: number;
+}
+
 export async function renderAffiliateCardPng(
-  fullName: string,
   fields: AffiliatePngField[],
   settings: SiteSettings
 ): Promise<Blob> {
+  const brand = adaptSettingsForTheme(settings, 'light');
   const scale = 2;
-  const width = 960;
-  const headerHeight = 142;
-  const footerHeight = 52;
-  const cols = 3;
-  const rows = Math.max(Math.ceil(fields.length / cols), 1);
-  const rowHeight = 82;
-  const paddingX = 32;
-  const gridTop = headerHeight + 16;
-  const height = gridTop + rows * rowHeight + footerHeight + 16;
+  const width = 640;
+  const paddingX = 24;
+  const innerWidth = width - paddingX * 2;
+  const unitWidth = innerWidth / 12;
+
+  const headerHeight = 110;
+  const footerHeight = 44;
+
+  const measureCanvas = document.createElement('canvas');
+  const mCtx = measureCanvas.getContext('2d');
+  if (!mCtx) {
+    throw new Error('No se pudo inicializar el lienzo gráfico.');
+  }
+
+  const measureCellLines = (field: AffiliatePngField, cellW: number): string[] => {
+    mCtx.font =
+      field.isBoldPerson || field.isNPartido
+        ? '700 15px "Public Sans", system-ui, sans-serif'
+        : '500 14px "Public Sans", system-ui, sans-serif';
+    return wrapLines(mCtx, field.value, Math.max(cellW - 18, 40), field.units >= 12 ? 3 : 2);
+  };
+
+  // Pack fields into 12-unit rows with zero empty trailing space
+  const rawBuckets: AffiliatePngField[][] = [];
+  let currentBucket: AffiliatePngField[] = [];
+  let currentUnits = 0;
+
+  for (const field of fields) {
+    if (currentUnits + field.units > 12 && currentBucket.length > 0) {
+      rawBuckets.push(currentBucket);
+      currentBucket = [field];
+      currentUnits = field.units;
+    } else {
+      currentBucket.push(field);
+      currentUnits += field.units;
+      if (currentUnits === 12) {
+        rawBuckets.push(currentBucket);
+        currentBucket = [];
+        currentUnits = 0;
+      }
+    }
+  }
+  if (currentBucket.length > 0) {
+    rawBuckets.push(currentBucket);
+  }
+
+  const rows: LayoutRow[] = rawBuckets.map((bucket) => {
+    const sumUnits = bucket.reduce((acc, f) => acc + f.units, 0);
+    const cells: LayoutCell[] = bucket.map((f, idx) => {
+      const units =
+        idx === bucket.length - 1 && sumUnits < 12 ? f.units + (12 - sumUnits) : f.units;
+      const cellW = units * unitWidth;
+      return {
+        field: f,
+        units,
+        lines: measureCellLines(f, cellW),
+      };
+    });
+    const maxLines = Math.max(...cells.map((c) => c.lines.length), 1);
+    return {
+      cells,
+      height: Math.max(42 + maxLines * 18, 60),
+    };
+  });
+
+  const gridTop = headerHeight;
+  const gridHeight = rows.reduce((sum, r) => sum + r.height, 0);
+  const height = gridTop + gridHeight + footerHeight;
 
   const canvas = document.createElement('canvas');
   canvas.width = width * scale;
@@ -90,91 +227,87 @@ export async function renderAffiliateCardPng(
 
   ctx.scale(scale, scale);
 
-  // Card background
-  ctx.fillStyle = settings.cardBgColor || '#FFFFFF';
+  // Clean light card background
+  ctx.fillStyle = brand.cardBgColor || '#FFFFFF';
   ctx.fillRect(0, 0, width, height);
 
-  // Outer border
-  ctx.strokeStyle = '#E5E5E5';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(1, 1, width - 2, height - 2);
-
-  // Cover Header
-  ctx.fillStyle = settings.coverBgColor || '#0A0A0A';
+  // Campaign Header
+  ctx.fillStyle = brand.coverBgColor || '#0A0A0A';
   ctx.fillRect(0, 0, width, headerHeight);
 
   // Accent bar under header
-  ctx.fillStyle = settings.coverAccentColor || '#B91C1C';
+  ctx.fillStyle = brand.coverAccentColor || '#B91C1C';
   ctx.fillRect(0, headerHeight - 4, width, 4);
 
   // Header texts
   ctx.fillStyle = '#FCA5A5';
-  ctx.font = '600 13px "Plus Jakarta Sans", system-ui, sans-serif';
-  ctx.fillText(
-    `${settings.organizationLabel} · ${settings.movementLabel}`.slice(0, 95),
-    paddingX,
-    34
-  );
+  ctx.font = '700 12px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillText(settings.organizationLabel.slice(0, 60), paddingX, 27);
 
-  ctx.fillStyle = settings.coverTextColor || '#FFFFFF';
-  ctx.font = '700 21px "Plus Jakarta Sans", system-ui, sans-serif';
-  ctx.fillText(settings.mainTitle.slice(0, 72), paddingX, 68);
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.font = '500 11px "Public Sans", system-ui, sans-serif';
+  ctx.fillText(settings.movementLabel.slice(0, 74), paddingX, 46);
 
-  ctx.font = '700 24px "Plus Jakarta Sans", system-ui, sans-serif';
-  ctx.fillText((fullName || 'Datos del Afiliado').slice(0, 56), paddingX, 112);
+  ctx.fillStyle = brand.coverTextColor || '#FFFFFF';
+  ctx.font = '700 17px "Plus Jakarta Sans", system-ui, sans-serif';
+  const titleLines = wrapLines(ctx, settings.mainTitle, innerWidth, 2);
+  titleLines.forEach((line, idx) => {
+    ctx.fillText(line, paddingX, 74 + idx * 21);
+  });
 
-  // Field Grid
-  const cellWidth = (width - paddingX * 2) / cols;
-  fields.forEach((field, idx) => {
-    const r = Math.floor(idx / cols);
-    const c = idx % cols;
-    const x = paddingX + c * cellWidth;
-    const y = gridTop + r * rowHeight;
-
-    // Subtle cell dividers
+  // Vertical Data Grid (starts immediately after campaign header; no concatenated summary strip)
+  let currentY = gridTop;
+  rows.forEach((row) => {
     ctx.strokeStyle = '#E5E5E5';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(x, y + rowHeight);
-    ctx.lineTo(x + cellWidth, y + rowHeight);
+    ctx.moveTo(paddingX, currentY + row.height);
+    ctx.lineTo(width - paddingX, currentY + row.height);
     ctx.stroke();
 
-    if (c < cols - 1) {
-      ctx.beginPath();
-      ctx.moveTo(x + cellWidth, y + 6);
-      ctx.lineTo(x + cellWidth, y + rowHeight - 6);
-      ctx.stroke();
-    }
+    let cellX = paddingX;
+    row.cells.forEach((cell, cellIdx) => {
+      const cellW = cell.units * unitWidth;
 
-    const innerX = x + 12;
-    const innerMaxW = cellWidth - 24;
+      if (cellIdx > 0) {
+        ctx.beginPath();
+        ctx.moveTo(cellX, currentY + 8);
+        ctx.lineTo(cellX, currentY + row.height - 8);
+        ctx.stroke();
+      }
 
-    // Label
-    ctx.fillStyle = '#737373';
-    ctx.font = '500 12px "Public Sans", system-ui, sans-serif';
-    ctx.fillText(field.label.slice(0, 36), innerX, y + 22);
+      const textX = cellX + (cellIdx > 0 ? 12 : 4);
 
-    // Value
-    ctx.fillStyle = field.isNPartido
-      ? settings.nPartidoColor || '#B91C1C'
-      : field.isBoldPerson
-      ? '#0A0A0A'
-      : '#171717';
-    ctx.font =
-      field.isBoldPerson || field.isNPartido
-        ? '700 16px "Public Sans", system-ui, sans-serif'
-        : '500 15px "Public Sans", system-ui, sans-serif';
+      // Label
+      ctx.fillStyle = '#737373';
+      ctx.font = '600 10px "Public Sans", system-ui, sans-serif';
+      ctx.fillText(cell.field.label.toUpperCase().slice(0, 28), textX, currentY + 20);
 
-    const lines = wrapLines(ctx, field.value, innerMaxW, 2);
-    lines.forEach((line, lineIdx) => {
-      ctx.fillText(line, innerX, y + 46 + lineIdx * 20);
+      // Value: Nombre, Apellido, Cedula, PARTIDO (bold dark), SECCIONAL (bold red)
+      ctx.fillStyle = cell.field.isNPartido
+        ? brand.nPartidoColor || '#B91C1C'
+        : cell.field.isBoldPerson
+        ? '#0A0A0A'
+        : '#262626';
+      ctx.font =
+        cell.field.isBoldPerson || cell.field.isNPartido
+          ? '700 15px "Public Sans", system-ui, sans-serif'
+          : '500 14px "Public Sans", system-ui, sans-serif';
+
+      cell.lines.forEach((line, lineIdx) => {
+        ctx.fillText(line, textX, currentY + 41 + lineIdx * 18);
+      });
+
+      cellX += cellW;
     });
+
+    currentY += row.height;
   });
 
   // Footer
   const footerY = height - footerHeight;
-  ctx.fillStyle = '#FAFAFA';
-  ctx.fillRect(1, footerY, width - 2, footerHeight - 1);
+  ctx.fillStyle = '#F5F5F5';
+  ctx.fillRect(0, footerY, width, footerHeight);
   ctx.strokeStyle = '#E5E5E5';
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -183,12 +316,19 @@ export async function renderAffiliateCardPng(
   ctx.stroke();
 
   ctx.fillStyle = '#525252';
-  ctx.font = '500 12px "Public Sans", system-ui, sans-serif';
-  ctx.fillText(settings.footerProgramInfo.slice(0, 70), paddingX, footerY + 30);
+  ctx.font = '500 10.5px "Public Sans", system-ui, sans-serif';
+  ctx.fillText(settings.footerProgramInfo.slice(0, 48), paddingX, footerY + 26);
 
-  const devText = settings.footerDeveloperInfo.slice(0, 55);
+  const devText = settings.footerDeveloperInfo.slice(0, 38);
   const devW = ctx.measureText(devText).width;
-  ctx.fillText(devText, Math.max(width - paddingX - devW, paddingX + 320), footerY + 30);
+  ctx.fillStyle = '#262626';
+  ctx.font = '600 10.5px "Public Sans", system-ui, sans-serif';
+  ctx.fillText(devText, Math.max(width - paddingX - devW, paddingX + 220), footerY + 26);
+
+  // Outer border
+  ctx.strokeStyle = '#D4D4D4';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, width - 2, height - 2);
 
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -215,7 +355,7 @@ export async function shareAffiliatePngOnWhatsApp(
   settings: SiteSettings
 ): Promise<WhatsAppShareResult> {
   const fields = buildAffiliatePngFields(record, orderedFields, settings);
-  const blob = await renderAffiliateCardPng(fullName, fields, settings);
+  const blob = await renderAffiliateCardPng(fields, settings);
   const safeCedula = cedulaValue.replace(/[^A-Za-z0-9_-]/g, '') || 'afiliado';
   const fileName = `padron_${safeCedula}.png`;
   const file = new File([blob], fileName, { type: 'image/png' });
@@ -226,7 +366,6 @@ export async function shareAffiliatePngOnWhatsApp(
   ];
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(summaryLines.join('\n'))}`;
 
-  // 1. Native share sheet with PNG attachment (mobile / supported browsers)
   if (
     typeof navigator !== 'undefined' &&
     typeof navigator.share === 'function' &&
@@ -244,11 +383,9 @@ export async function shareAffiliatePngOnWhatsApp(
       if (err instanceof DOMException && err.name === 'AbortError') {
         return { method: 'webshare', copiedImage: false, whatsappUrl };
       }
-      // Fall through to download + WhatsApp link
     }
   }
 
-  // 2. Desktop fallback: download PNG + copy PNG to clipboard (for Ctrl+V in WhatsApp Web)
   let copiedImage = false;
   if (
     typeof navigator !== 'undefined' &&
