@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import http from 'node:http';
 import { promisify } from 'node:util';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -1371,7 +1372,40 @@ export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
-  app.get('/api/favicon', async (_req: Request, res: Response) => {
+  app.get('/api/favicon', async (req: Request, res: Response) => {
+    const cacheHeader = req.query.v
+      ? 'public, max-age=300, must-revalidate'
+      : 'no-store, must-revalidate';
+
+    const serveLocalAsset = async (assetPath: string): Promise<boolean> => {
+      const cleanRel = assetPath.replace(/^\/+/, '');
+      const candidates = [
+        path.resolve(__dirname, 'public', cleanRel),
+        path.resolve(__dirname, 'dist', cleanRel),
+      ];
+      for (const candidate of candidates) {
+        try {
+          const data = await fs.readFile(candidate);
+          const ext = path.extname(candidate).toLowerCase();
+          const mimeType =
+            ext === '.png'
+              ? 'image/png'
+              : ext === '.webp'
+                ? 'image/webp'
+                : ext === '.ico'
+                  ? 'image/x-icon'
+                  : 'image/jpeg';
+          res.setHeader('Content-Type', mimeType);
+          res.setHeader('Cache-Control', cacheHeader);
+          res.send(data);
+          return true;
+        } catch {
+          // Try next path
+        }
+      }
+      return false;
+    };
+
     try {
       const config = getTursoConfig();
       const settings = config ? await getStoredSiteSettings(getTursoClient()) : DEFAULT_SITE_SETTINGS;
@@ -1381,16 +1415,24 @@ export function createApiApp() {
         /^data:(image\/(?:png|jpeg|jpg|webp|x-icon|vnd\.microsoft\.icon));base64,([A-Za-z0-9+/=]+)$/i
       );
       if (dataUriMatch) {
-        const mimeType = dataUriMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataUriMatch[1];
+        const mimeType =
+          dataUriMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataUriMatch[1];
         const buffer = Buffer.from(dataUriMatch[2], 'base64');
         res.setHeader('Content-Type', mimeType);
-        res.setHeader('Cache-Control', 'no-store, must-revalidate');
+        res.setHeader('Cache-Control', cacheHeader);
         return res.send(buffer);
       }
 
-      res.setHeader('Cache-Control', 'no-store, must-revalidate');
+      if (source.startsWith('/assets/')) {
+        const served = await serveLocalAsset(source);
+        if (served) return;
+      }
+
+      res.setHeader('Cache-Control', cacheHeader);
       return res.redirect(source);
     } catch {
+      const servedDefault = await serveLocalAsset(DEFAULT_SITE_SETTINGS.faviconImageUrl);
+      if (servedDefault) return;
       return res.redirect(DEFAULT_SITE_SETTINGS.faviconImageUrl);
     }
   });
@@ -2578,6 +2620,74 @@ export function createApiApp() {
   return app;
 }
 
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+async function injectDynamicHeadTags(html: string, req: Request): Promise<string> {
+  try {
+    const config = getTursoConfig();
+    const settings = config ? await getStoredSiteSettings(getTursoClient()) : DEFAULT_SITE_SETTINGS;
+    const versionHash = crypto
+      .createHash('sha1')
+      .update(
+        `${settings.faviconImageUrl}|${settings.mainTitle}|${settings.organizationLabel}|${settings.subtitle}`
+      )
+      .digest('hex')
+      .slice(0, 10);
+
+    const rawProto = req.headers['x-forwarded-proto'];
+    const proto =
+      typeof rawProto === 'string'
+        ? rawProto.split(',')[0].trim()
+        : req.protocol || 'https';
+    const rawHost = req.headers['x-forwarded-host'] ?? req.headers.host;
+    const host = typeof rawHost === 'string' ? rawHost.split(',')[0].trim() : '';
+
+    const faviconRel = `/api/favicon?v=${versionHash}`;
+    const faviconAbs = host ? `${proto}://${host}${faviconRel}` : faviconRel;
+
+    const fullTitle = escapeHtmlAttr(`${settings.mainTitle} · ${settings.organizationLabel}`);
+    const ogTitle = escapeHtmlAttr(settings.mainTitle);
+    const ogDesc = escapeHtmlAttr(`${settings.organizationLabel} · ${settings.subtitle}`);
+    const faviconEsc = escapeHtmlAttr(faviconAbs);
+    const faviconRelEsc = escapeHtmlAttr(faviconRel);
+
+    return html
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${fullTitle}</title>`)
+      .replace(
+        /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:title" content="${ogTitle}" />`
+      )
+      .replace(
+        /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:description" content="${ogDesc}" />`
+      )
+      .replace(
+        /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:image" content="${faviconEsc}" />`
+      )
+      .replace(
+        /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
+        `<meta name="twitter:image" content="${faviconEsc}" />`
+      )
+      .replace(
+        /<link\s+rel="icon"[^>]*\/?>/i,
+        `<link rel="icon" href="${faviconRelEsc}" />`
+      )
+      .replace(
+        /<link\s+rel="apple-touch-icon"[^>]*\/?>/i,
+        `<link rel="apple-touch-icon" href="${faviconRelEsc}" />`
+      );
+  } catch {
+    return html;
+  }
+}
+
 async function startServer() {
   const app = createApiApp();
   const httpServer = http.createServer(app);
@@ -2591,12 +2701,43 @@ async function startServer() {
       },
       appType: 'spa',
     });
+
+    app.use(async (req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== 'GET') return next();
+      const urlPath = req.path || '/';
+      if (
+        urlPath.startsWith('/api/') ||
+        urlPath.startsWith('/@') ||
+        urlPath.startsWith('/src/') ||
+        urlPath.startsWith('/node_modules/') ||
+        urlPath.startsWith('/assets/') ||
+        /\.[a-z0-9]{1,8}$/i.test(urlPath)
+      ) {
+        return next();
+      }
+      try {
+        const template = await fs.readFile(path.resolve(__dirname, 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        const finalHtml = await injectDynamicHeadTags(transformed, req);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(finalHtml);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.use(express.static(distPath, { index: false }));
+    app.get('*', async (req: Request, res: Response) => {
+      try {
+        const template = await fs.readFile(path.join(distPath, 'index.html'), 'utf-8');
+        const finalHtml = await injectDynamicHeadTags(template, req);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(finalHtml);
+      } catch {
+        res.sendFile(path.join(distPath, 'index.html'));
+      }
     });
   }
 
