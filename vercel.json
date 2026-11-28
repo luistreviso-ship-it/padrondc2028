@@ -1,8 +1,13 @@
 {
-  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "$schema": "https://vercel.sh",
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "functions": {
+    "api/index.ts": {
+      "includeFiles": "server.ts"
+    }
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",
@@ -14,3 +19,4 @@
     }
   ]
 }
+
