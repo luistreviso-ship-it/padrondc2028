@@ -1,0 +1,2217 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { promisify } from 'node:util';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createClient, type Client, type InValue } from '@libsql/client';
+
+const scryptAsync = promisify(crypto.scrypt);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const IDENTIFIER_REGEX = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const HEX_COLOR_REGEX = /^#[0-9A-Fa-f]{6}$/;
+const SCHEMA_CACHE_TTL_MS = 5 * 60 * 1000;
+const COUNT_CACHE_TTL_MS = 5 * 60 * 1000;
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+interface ColumnInfo {
+  cid: number;
+  name: string;
+  type: string;
+  notnull: boolean;
+  pk: boolean;
+  fromRelation?: boolean;
+}
+
+interface IndexInfo {
+  name: string;
+  unique: boolean;
+  origin: string;
+  columns: string[];
+}
+
+interface TableSummary {
+  name: string;
+  hasCedulaColumn: boolean;
+  cedulaColumn: string | null;
+  columnCount: number;
+}
+
+interface DistritosRelationInfo {
+  sourceTable: string;
+  sourceDepartCol: string;
+  sourceDistritoCol: string;
+  lookupTable: string;
+  lookupDepartCol: string;
+  lookupDistritoCol: string;
+  departDesCol: string | null;
+  distritoDesCol: string | null;
+}
+
+interface DiscoveredSchema {
+  tables: TableSummary[];
+  activeTable: string;
+  cedulaColumn: string | null;
+  cedulaColumnType: string | null;
+  baseColumns: ColumnInfo[];
+  columns: ColumnInfo[];
+  indexes: IndexInfo[];
+  hasCedulaIndex: boolean;
+  relation: DistritosRelationInfo | null;
+}
+
+interface DistritoEntry {
+  departDes: string | null;
+  distritoDes: string | null;
+}
+
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const schemaCache = new Map<string, CacheEntry<DiscoveredSchema>>();
+const countCache = new Map<string, CacheEntry<number>>();
+
+function isSafeIdentifier(value: string): boolean {
+  return IDENTIFIER_REGEX.test(value);
+}
+
+function quoteIdent(identifier: string): string {
+  if (!isSafeIdentifier(identifier)) {
+    throw new Error(`Identificador SQL inválido: ${identifier}`);
+  }
+  return `"${identifier}"`;
+}
+
+function getTursoConfig(): { url: string; authToken?: string; defaultTable?: string } | null {
+  const url = process.env.TURSO_DATABASE_URL?.trim();
+  if (!url) {
+    return null;
+  }
+  const authToken = process.env.TURSO_AUTH_TOKEN?.trim() || undefined;
+  const defaultTable = process.env.TURSO_TABLE_NAME?.trim() || undefined;
+  return { url, authToken, defaultTable };
+}
+
+let cachedClient: Client | null = null;
+let cachedConfigKey = '';
+let appTablesInitPromise: Promise<void> | null = null;
+let appTablesInitKey = '';
+
+function getTursoClient(): Client {
+  const config = getTursoConfig();
+  if (!config) {
+    throw new Error('TURSO_NOT_CONFIGURED');
+  }
+  const key = `${config.url}|${config.authToken ?? ''}`;
+  if (!cachedClient || cachedConfigKey !== key) {
+    cachedClient = createClient({
+      url: config.url,
+      authToken: config.authToken,
+    });
+    cachedConfigKey = key;
+    appTablesInitPromise = null;
+    appTablesInitKey = '';
+    schemaCache.clear();
+    countCache.clear();
+    distritosMapsCache.clear();
+    distritosCatalogCache.clear();
+  }
+  return cachedClient;
+}
+
+type UserRole = 'admin' | 'supervisor' | 'consultor' | 'personalizado';
+
+interface UserPermissions {
+  canLookup: boolean;
+  canExplorer: boolean;
+  canBatch: boolean;
+  canExport: boolean;
+  canSchema: boolean;
+  canManageUsers: boolean;
+  canCustomizeSite: boolean;
+}
+
+interface AppUserRecord {
+  id: string;
+  username: string;
+  fullName: string;
+  role: UserRole;
+  permissions: UserPermissions;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface SiteSettings {
+  organizationLabel: string;
+  movementLabel: string;
+  mainTitle: string;
+  subtitle: string;
+  sidebarBrand: string;
+  sidebarFooterTitle: string;
+  sidebarFooterSubtitle: string;
+  lookupSectionTitle: string;
+  lookupButtonText: string;
+  searchPlaceholder: string;
+  footerProgramInfo: string;
+  footerDeveloperInfo: string;
+  bannerImageUrl: string;
+  faviconImageUrl: string;
+  coverBgColor: string;
+  coverTextColor: string;
+  coverAccentColor: string;
+  pageBgColor: string;
+  cardBgColor: string;
+  primaryButtonColor: string;
+  sidebarBgColor: string;
+  nPartidoColor: string;
+  fieldLabels: Record<string, string>;
+}
+
+const DEFAULT_SITE_SETTINGS: SiteSettings = {
+  organizationLabel: 'ANR - Partido Colorado',
+  movementLabel: 'Movimiento Colorado Añetete / Arnoldo Wiens Presidente 2028',
+  mainTitle: 'Padrón General 2026 - Dani Centurión Senador 2028',
+  subtitle: 'Consulta directa indexada por N_CEDULA',
+  sidebarBrand: 'ANR · Partido Colorado',
+  sidebarFooterTitle: 'Movimiento Colorado Añetete',
+  sidebarFooterSubtitle: 'Arnoldo Wiens Presidente 2028',
+  lookupSectionTitle: 'Consulta de Padrón',
+  lookupButtonText: 'Consultar',
+  searchPlaceholder: 'Ingresa número de N_CEDULA (ej. 1234567)',
+  footerProgramInfo: 'Padrón General 2026 · Sistema de Consulta Electoral',
+  footerDeveloperInfo: 'Desarrollado por Luis Treviso',
+  bannerImageUrl: '/src/assets/images/senator_campaign_banner_1795825955697.jpg',
+  faviconImageUrl: '/src/assets/images/padron_anr_favicon_1795825954614.jpg',
+  coverBgColor: '#0A0A0A',
+  coverTextColor: '#FFFFFF',
+  coverAccentColor: '#B91C1C',
+  pageBgColor: '#F5F5F5',
+  cardBgColor: '#FFFFFF',
+  primaryButtonColor: '#B91C1C',
+  sidebarBgColor: '#0A0A0A',
+  nPartidoColor: '#B91C1C',
+  fieldLabels: {},
+};
+
+const ROLE_PRESETS: Record<UserRole, UserPermissions> = {
+  admin: {
+    canLookup: true,
+    canExplorer: true,
+    canBatch: true,
+    canExport: true,
+    canSchema: true,
+    canManageUsers: true,
+    canCustomizeSite: true,
+  },
+  supervisor: {
+    canLookup: true,
+    canExplorer: true,
+    canBatch: true,
+    canExport: true,
+    canSchema: false,
+    canManageUsers: false,
+    canCustomizeSite: false,
+  },
+  consultor: {
+    canLookup: true,
+    canExplorer: false,
+    canBatch: false,
+    canExport: false,
+    canSchema: false,
+    canManageUsers: false,
+    canCustomizeSite: false,
+  },
+  personalizado: {
+    canLookup: true,
+    canExplorer: false,
+    canBatch: false,
+    canExport: false,
+    canSchema: false,
+    canManageUsers: false,
+    canCustomizeSite: false,
+  },
+};
+
+function normalizeRole(role: unknown): UserRole {
+  if (role === 'admin' || role === 'supervisor' || role === 'consultor' || role === 'personalizado') {
+    return role;
+  }
+  return 'consultor';
+}
+
+function normalizePermissions(role: UserRole, input: unknown): UserPermissions {
+  if (role === 'admin') {
+    return { ...ROLE_PRESETS.admin };
+  }
+  const base = { ...ROLE_PRESETS[role] };
+  if (input && typeof input === 'object') {
+    const obj = input as Record<string, unknown>;
+    if (typeof obj.canLookup === 'boolean') base.canLookup = obj.canLookup;
+    if (typeof obj.canExplorer === 'boolean') base.canExplorer = obj.canExplorer;
+    if (typeof obj.canBatch === 'boolean') base.canBatch = obj.canBatch;
+    if (typeof obj.canExport === 'boolean') base.canExport = obj.canExport;
+    if (typeof obj.canSchema === 'boolean') base.canSchema = obj.canSchema;
+    if (typeof obj.canManageUsers === 'boolean') base.canManageUsers = obj.canManageUsers;
+    if (typeof obj.canCustomizeSite === 'boolean') base.canCustomizeSite = obj.canCustomizeSite;
+  }
+  return base;
+}
+
+function sanitizeText(val: unknown, fallback: string, maxLen = 160): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  if (!trimmed) return fallback;
+  return trimmed.slice(0, maxLen);
+}
+
+function sanitizeColor(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return HEX_COLOR_REGEX.test(trimmed) ? trimmed.toUpperCase() : fallback;
+}
+
+function sanitizeImageSource(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 2_000_000) return fallback;
+  if (trimmed.includes('..')) return fallback;
+
+  // Safe local project image asset
+  if (/^\/(?:src\/)?assets\/[A-Za-z0-9_./-]+\.(?:png|jpe?g|webp|ico)$/i.test(trimmed)) {
+    return trimmed;
+  }
+
+  // Safe raster base64 data URI (explicitly exclude SVG to prevent script injection)
+  if (
+    /^data:image\/(?:png|jpeg|jpg|webp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=]+$/i.test(
+      trimmed
+    )
+  ) {
+    return trimmed;
+  }
+
+  // Safe HTTP/HTTPS image URL
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Invalid URL
+  }
+
+  return fallback;
+}
+
+function sanitizeSiteSettings(input: unknown): SiteSettings {
+  const obj = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const rawLabels =
+    obj.fieldLabels && typeof obj.fieldLabels === 'object'
+      ? (obj.fieldLabels as Record<string, unknown>)
+      : {};
+  const fieldLabels: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawLabels)) {
+    if (typeof k === 'string' && typeof v === 'string' && k.trim().length > 0 && k.trim().length <= 64) {
+      const cleanVal = v.trim().slice(0, 80);
+      if (cleanVal.length > 0) {
+        fieldLabels[k.trim()] = cleanVal;
+      }
+    }
+  }
+
+  return {
+    organizationLabel: sanitizeText(obj.organizationLabel, DEFAULT_SITE_SETTINGS.organizationLabel),
+    movementLabel: sanitizeText(obj.movementLabel, DEFAULT_SITE_SETTINGS.movementLabel, 200),
+    mainTitle: sanitizeText(obj.mainTitle, DEFAULT_SITE_SETTINGS.mainTitle, 200),
+    subtitle: sanitizeText(obj.subtitle, DEFAULT_SITE_SETTINGS.subtitle, 200),
+    sidebarBrand: sanitizeText(obj.sidebarBrand, DEFAULT_SITE_SETTINGS.sidebarBrand, 100),
+    sidebarFooterTitle: sanitizeText(obj.sidebarFooterTitle, DEFAULT_SITE_SETTINGS.sidebarFooterTitle, 120),
+    sidebarFooterSubtitle: sanitizeText(obj.sidebarFooterSubtitle, DEFAULT_SITE_SETTINGS.sidebarFooterSubtitle, 120),
+    lookupSectionTitle: sanitizeText(obj.lookupSectionTitle, DEFAULT_SITE_SETTINGS.lookupSectionTitle, 120),
+    lookupButtonText: sanitizeText(obj.lookupButtonText, DEFAULT_SITE_SETTINGS.lookupButtonText, 60),
+    searchPlaceholder: sanitizeText(obj.searchPlaceholder, DEFAULT_SITE_SETTINGS.searchPlaceholder, 140),
+    footerProgramInfo: sanitizeText(obj.footerProgramInfo, DEFAULT_SITE_SETTINGS.footerProgramInfo, 200),
+    footerDeveloperInfo: sanitizeText(obj.footerDeveloperInfo, DEFAULT_SITE_SETTINGS.footerDeveloperInfo, 160),
+    bannerImageUrl: sanitizeImageSource(obj.bannerImageUrl, DEFAULT_SITE_SETTINGS.bannerImageUrl),
+    faviconImageUrl: sanitizeImageSource(obj.faviconImageUrl, DEFAULT_SITE_SETTINGS.faviconImageUrl),
+    coverBgColor: sanitizeColor(obj.coverBgColor, DEFAULT_SITE_SETTINGS.coverBgColor),
+    coverTextColor: sanitizeColor(obj.coverTextColor, DEFAULT_SITE_SETTINGS.coverTextColor),
+    coverAccentColor: sanitizeColor(obj.coverAccentColor, DEFAULT_SITE_SETTINGS.coverAccentColor),
+    pageBgColor: sanitizeColor(obj.pageBgColor, DEFAULT_SITE_SETTINGS.pageBgColor),
+    cardBgColor: sanitizeColor(obj.cardBgColor, DEFAULT_SITE_SETTINGS.cardBgColor),
+    primaryButtonColor: sanitizeColor(obj.primaryButtonColor, DEFAULT_SITE_SETTINGS.primaryButtonColor),
+    sidebarBgColor: sanitizeColor(obj.sidebarBgColor, DEFAULT_SITE_SETTINGS.sidebarBgColor),
+    nPartidoColor: sanitizeColor(obj.nPartidoColor, DEFAULT_SITE_SETTINGS.nPartidoColor),
+    fieldLabels,
+  };
+}
+
+async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
+  return `${salt}:${derived.toString('hex')}`;
+}
+
+async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function generateSessionToken(): string {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+async function ensureAppTables(client: Client): Promise<void> {
+  if (appTablesInitPromise && appTablesInitKey === cachedConfigKey) {
+    return appTablesInitPromise;
+  }
+  appTablesInitKey = cachedConfigKey;
+  appTablesInitPromise = (async () => {
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS "__padron_app_users" (
+        id TEXT PRIMARY KEY,
+        username TEXT UNIQUE NOT NULL,
+        full_name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL,
+        permissions_json TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `);
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS "__padron_app_sessions" (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    `);
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS "__padron_app_settings" (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `);
+  })();
+  try {
+    await appTablesInitPromise;
+  } catch (err) {
+    appTablesInitPromise = null;
+    throw err;
+  }
+}
+
+function mapUserRow(row: Record<string, unknown>): AppUserRecord {
+  const role = normalizeRole(row.role);
+  let parsedPerms: unknown = null;
+  try {
+    parsedPerms = JSON.parse(String(row.permissions_json ?? '{}'));
+  } catch {
+    parsedPerms = null;
+  }
+  return {
+    id: String(row.id ?? ''),
+    username: String(row.username ?? ''),
+    fullName: String(row.full_name ?? ''),
+    role,
+    permissions: normalizePermissions(role, parsedPerms),
+    active: Number(row.active ?? 0) === 1,
+    createdAt: String(row.created_at ?? ''),
+    updatedAt: String(row.updated_at ?? ''),
+  };
+}
+
+let cachedSiteSettings: CacheEntry<SiteSettings> | null = null;
+
+async function getStoredSiteSettings(client: Client, forceRefresh = false): Promise<SiteSettings> {
+  if (!forceRefresh && cachedSiteSettings && cachedSiteSettings.expiresAt > Date.now()) {
+    return cachedSiteSettings.value;
+  }
+  await ensureAppTables(client);
+  const res = await client.execute({
+    sql: `SELECT value_json FROM "__padron_app_settings" WHERE key = ? LIMIT 1`,
+    args: ['site_config'],
+  });
+  let settings = { ...DEFAULT_SITE_SETTINGS };
+  if (res.rows.length > 0) {
+    try {
+      const parsed = JSON.parse(String(res.rows[0].value_json ?? '{}'));
+      settings = sanitizeSiteSettings(parsed);
+    } catch {
+      settings = { ...DEFAULT_SITE_SETTINGS };
+    }
+  }
+  cachedSiteSettings = { value: settings, expiresAt: Date.now() + SCHEMA_CACHE_TTL_MS };
+  return settings;
+}
+
+interface AuthenticatedRequest extends Request {
+  authUser?: AppUserRecord;
+  authTokenHash?: string;
+}
+
+async function resolveSessionUser(
+  req: Request,
+  client: Client
+): Promise<{ user: AppUserRecord; tokenHash: string } | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token || token.length > 256) return null;
+
+  await ensureAppTables(client);
+  const tokenHash = hashSessionToken(token);
+  const res = await client.execute({
+    sql: `SELECT u.* FROM "__padron_app_sessions" s INNER JOIN "__padron_app_users" u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? LIMIT 1`,
+    args: [tokenHash, Date.now()],
+  });
+  if (res.rows.length === 0) return null;
+  const user = mapUserRow(res.rows[0] as Record<string, unknown>);
+  if (!user.active) return null;
+  return { user, tokenHash };
+}
+
+async function requireAuth(req: Request, res: Response, next: NextFunction) {
+  const config = getTursoConfig();
+  if (!config) {
+    return res.status(503).json({
+      configured: false,
+      error: 'Turso no está configurado en el servidor.',
+    });
+  }
+  try {
+    const client = getTursoClient();
+    const resolved = await resolveSessionUser(req, client);
+    if (!resolved) {
+      return res.status(401).json({
+        error: 'Sesión requerida o expirada. Inicia sesión para continuar.',
+      });
+    }
+    (req as AuthenticatedRequest).authUser = resolved.user;
+    (req as AuthenticatedRequest).authTokenHash = resolved.tokenHash;
+    return next();
+  } catch (err) {
+    return handleDbError(res, err);
+  }
+}
+
+function requirePermission(permKey: keyof UserPermissions) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const user = (req as AuthenticatedRequest).authUser;
+    if (!user) {
+      return res.status(401).json({ error: 'No autenticado.' });
+    }
+    if (user.role === 'admin' || user.permissions[permKey]) {
+      return next();
+    }
+    return res.status(403).json({
+      error: 'Tu rol o perfil no tiene permiso para ejecutar esta acción.',
+    });
+  };
+}
+
+function findColumnCI(columns: ColumnInfo[], targetUpper: string): ColumnInfo | null {
+  return columns.find((col) => col.name.toUpperCase() === targetUpper) ?? null;
+}
+
+function findCedulaColumn(columns: ColumnInfo[]): ColumnInfo | null {
+  const exact = findColumnCI(columns, 'N_CEDULA');
+  if (exact) return exact;
+  const fuzzy = columns.find((col) => col.name.toUpperCase().includes('CEDULA'));
+  return fuzzy ?? null;
+}
+
+async function inspectTableColumns(client: Client, tableName: string): Promise<ColumnInfo[]> {
+  const quoted = quoteIdent(tableName);
+  const res = await client.execute(`PRAGMA table_info(${quoted})`);
+  return res.rows
+    .map((row) => ({
+      cid: Number(row.cid ?? 0),
+      name: String(row.name ?? ''),
+      type: String(row.type ?? 'TEXT'),
+      notnull: Number(row.notnull ?? 0) === 1,
+      pk: Number(row.pk ?? 0) > 0,
+    }))
+    .filter((col) => isSafeIdentifier(col.name));
+}
+
+async function inspectTableIndexes(client: Client, tableName: string): Promise<IndexInfo[]> {
+  const quoted = quoteIdent(tableName);
+  const idxRes = await client.execute(`PRAGMA index_list(${quoted})`);
+  const validRows = idxRes.rows.filter((row) => isSafeIdentifier(String(row.name ?? '')));
+
+  const indexes = await Promise.all(
+    validRows.map(async (row) => {
+      const idxName = String(row.name ?? '');
+      const colsRes = await client.execute(`PRAGMA index_info(${quoteIdent(idxName)})`);
+      const cols = colsRes.rows
+        .map((c) => String(c.name ?? ''))
+        .filter((name) => name.length > 0);
+      return {
+        name: idxName,
+        unique: Number(row.unique ?? 0) === 1,
+        origin: String(row.origin ?? ''),
+        columns: cols,
+      };
+    })
+  );
+
+  return indexes;
+}
+
+function findFirstMatchingColumn(
+  columns: ColumnInfo[],
+  candidatesUpper: string[],
+  excludeName?: string
+): ColumnInfo | null {
+  for (const target of candidatesUpper) {
+    const found = columns.find(
+      (c) => c.name !== excludeName && c.name.toUpperCase() === target
+    );
+    if (found) return found;
+  }
+  return null;
+}
+
+function buildDistritosRelation(
+  activeTable: string,
+  activeColumns: ColumnInfo[],
+  allTableNames: string[],
+  columnsByTable: Map<string, ColumnInfo[]>
+): DistritosRelationInfo | null {
+  const lookupTable =
+    allTableNames.find(
+      (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '') === 'distritosparaguay'
+    ) ??
+    allTableNames.find((name) => name.toLowerCase().replace(/[^a-z0-9]/g, '') === 'distritos');
+  if (!lookupTable || lookupTable === activeTable) {
+    return null;
+  }
+
+  const srcDepart = findFirstMatchingColumn(activeColumns, [
+    'DEPART',
+    'COD_DEP',
+    'COD_DEPART',
+    'DEPTO',
+    'DEPARTAMENTO',
+  ]);
+  const srcDistrito = findFirstMatchingColumn(activeColumns, [
+    'DISTRITO',
+    'COD_DIS',
+    'COD_DISTRITO',
+    'DIST',
+  ]);
+  if (!srcDepart || !srcDistrito) {
+    return null;
+  }
+
+  const lookupCols = columnsByTable.get(lookupTable) ?? [];
+  const lkpDepart = findFirstMatchingColumn(lookupCols, [
+    'DEPART',
+    'COD_DEP',
+    'COD_DEPART',
+    'DEPTO',
+    'DEPARTAMENTO',
+  ]);
+  const lkpDistrito = findFirstMatchingColumn(lookupCols, [
+    'DISTRITO',
+    'COD_DIS',
+    'COD_DISTRITO',
+    'DIST',
+  ]);
+  if (!lkpDepart || !lkpDistrito) {
+    return null;
+  }
+
+  let departDesCol =
+    findFirstMatchingColumn(
+      lookupCols,
+      [
+        'DEPART_DES',
+        'DEPART_DESC',
+        'DES_DEPART',
+        'DEPARTAMENTO_DES',
+        'DEPARTAMENTO',
+        'NOM_DEP',
+        'NOMBRE_DEP',
+        'NOMBRE_DEPART',
+        'DESCRIP_DEP',
+      ],
+      lkpDepart.name
+    )?.name ?? null;
+
+  if (!departDesCol) {
+    departDesCol =
+      lookupCols.find(
+        (c) =>
+          c.name !== lkpDepart.name &&
+          c.name !== lkpDistrito.name &&
+          /DEPART.*DES|DES.*DEPART|NOM.*DEP/i.test(c.name)
+      )?.name ?? null;
+  }
+
+  let distritoDesCol =
+    findFirstMatchingColumn(
+      lookupCols,
+      [
+        'DISTRITO_DES',
+        'DISTRITO_DESC',
+        'DES_DISTRITO',
+        'NOM_DIS',
+        'NOMBRE_DIS',
+        'NOMBRE_DISTRITO',
+        'DESCRIP_DIS',
+      ],
+      lkpDistrito.name
+    )?.name ?? null;
+
+  if (!distritoDesCol) {
+    distritoDesCol =
+      lookupCols.find(
+        (c) =>
+          c.name !== lkpDepart.name &&
+          c.name !== lkpDistrito.name &&
+          c.name !== departDesCol &&
+          /DISTR.*DES|DES.*DISTR|NOM.*DIST/i.test(c.name)
+      )?.name ?? null;
+  }
+
+  if (!departDesCol && !distritoDesCol) {
+    return null;
+  }
+
+  return {
+    sourceTable: activeTable,
+    sourceDepartCol: srcDepart.name,
+    sourceDistritoCol: srcDistrito.name,
+    lookupTable,
+    lookupDepartCol: lkpDepart.name,
+    lookupDistritoCol: lkpDistrito.name,
+    departDesCol,
+    distritoDesCol,
+  };
+}
+
+function buildEffectiveColumns(
+  baseColumns: ColumnInfo[],
+  relation: DistritosRelationInfo | null
+): ColumnInfo[] {
+  if (!relation) return baseColumns;
+
+  const existingUpper = new Set(baseColumns.map((c) => c.name.toUpperCase()));
+  const result: ColumnInfo[] = [];
+
+  for (const col of baseColumns) {
+    result.push(col);
+    if (
+      col.name === relation.sourceDepartCol &&
+      relation.departDesCol &&
+      !existingUpper.has('DEPART_DES')
+    ) {
+      result.push({
+        cid: -1,
+        name: 'DEPART_DES',
+        type: 'TEXT',
+        notnull: false,
+        pk: false,
+        fromRelation: true,
+      });
+      existingUpper.add('DEPART_DES');
+    }
+    if (
+      col.name === relation.sourceDistritoCol &&
+      relation.distritoDesCol &&
+      !existingUpper.has('DISTRITO_DES')
+    ) {
+      result.push({
+        cid: -2,
+        name: 'DISTRITO_DES',
+        type: 'TEXT',
+        notnull: false,
+        pk: false,
+        fromRelation: true,
+      });
+      existingUpper.add('DISTRITO_DES');
+    }
+  }
+
+  return result;
+}
+
+async function discoverSchema(
+  client: Client,
+  requestedTable?: string,
+  forceRefresh = false
+): Promise<DiscoveredSchema> {
+  const cacheKey = requestedTable || '__default__';
+  if (!forceRefresh) {
+    const cached = schemaCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+  } else {
+    distritosMapsCache.clear();
+    distritosCatalogCache.clear();
+  }
+
+  const config = getTursoConfig();
+  const tablesRes = await client.execute(
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_litestream_%' AND name NOT LIKE '__padron_app_%' ORDER BY name ASC`
+  );
+
+  const rawNames = tablesRes.rows
+    .map((row) => String(row.name ?? ''))
+    .filter((name) => isSafeIdentifier(name));
+
+  if (rawNames.length === 0) {
+    throw new Error('NO_TABLES_FOUND');
+  }
+
+  const columnsEntries = await Promise.all(
+    rawNames.map(async (name) => {
+      const cols = await inspectTableColumns(client, name);
+      return [name, cols] as const;
+    })
+  );
+
+  const columnsByTable = new Map<string, ColumnInfo[]>(columnsEntries);
+  const summaries: TableSummary[] = rawNames.map((name) => {
+    const cols = columnsByTable.get(name) ?? [];
+    const cedulaInfo = findCedulaColumn(cols);
+    return {
+      name,
+      hasCedulaColumn: cedulaInfo !== null,
+      cedulaColumn: cedulaInfo?.name ?? null,
+      columnCount: cols.length,
+    };
+  });
+
+  let activeTable = '';
+  if (requestedTable && rawNames.includes(requestedTable)) {
+    activeTable = requestedTable;
+  } else if (config?.defaultTable && rawNames.includes(config.defaultTable)) {
+    activeTable = config.defaultTable;
+  } else {
+    const padronMatch = summaries.find((t) => {
+      const norm = t.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      return (norm === 'padron2026' || norm === 'padron') && t.hasCedulaColumn;
+    });
+    const withCedula = summaries.find((t) => t.hasCedulaColumn);
+    activeTable = padronMatch?.name ?? withCedula?.name ?? rawNames[0];
+  }
+
+  const baseColumns = columnsByTable.get(activeTable) ?? [];
+  const cedulaInfo = findCedulaColumn(baseColumns);
+  const cedulaColumn = cedulaInfo?.name ?? null;
+  const cedulaColumnType = cedulaInfo?.type ?? null;
+  const indexes = await inspectTableIndexes(client, activeTable);
+
+  const pkCoversCedula =
+    cedulaColumn !== null && baseColumns.some((c) => c.name === cedulaColumn && c.pk);
+  const idxCoversCedula =
+    cedulaColumn !== null &&
+    indexes.some((idx) => idx.columns.length > 0 && idx.columns[0] === cedulaColumn);
+
+  const relation = buildDistritosRelation(activeTable, baseColumns, rawNames, columnsByTable);
+  const columns = buildEffectiveColumns(baseColumns, relation);
+
+  const result: DiscoveredSchema = {
+    tables: summaries,
+    activeTable,
+    cedulaColumn,
+    cedulaColumnType,
+    baseColumns,
+    columns,
+    indexes,
+    hasCedulaIndex: pkCoversCedula || idxCoversCedula,
+    relation,
+  };
+
+  const expiresAt = Date.now() + SCHEMA_CACHE_TTL_MS;
+  schemaCache.set(cacheKey, { value: result, expiresAt });
+  schemaCache.set(activeTable, { value: result, expiresAt });
+
+  return result;
+}
+
+function normalizeJoinCode(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  const trimmed = String(val).trim();
+  if (!trimmed) return '';
+  const intMatch = trimmed.match(/^(\d+)(?:\.0+)?$/);
+  if (intMatch) {
+    return String(Number.parseInt(intMatch[1], 10));
+  }
+  return trimmed.toUpperCase();
+}
+
+interface DistritosCatalog {
+  departamentos: { depart: string; departDes: string }[];
+  distritos: {
+    depart: string;
+    distrito: string;
+    departDes: string;
+    distritoDes: string;
+  }[];
+}
+
+const distritosCatalogCache = new Map<string, CacheEntry<DistritosCatalog>>();
+
+async function getDistritosCatalog(
+  client: Client,
+  relation: DistritosRelationInfo,
+  forceRefresh = false
+): Promise<DistritosCatalog> {
+  const key = relation.lookupTable;
+  if (!forceRefresh) {
+    const cached = distritosCatalogCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+  }
+
+  const selectCols = [
+    quoteIdent(relation.lookupDepartCol),
+    quoteIdent(relation.lookupDistritoCol),
+    relation.departDesCol ? quoteIdent(relation.departDesCol) : null,
+    relation.distritoDesCol ? quoteIdent(relation.distritoDesCol) : null,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const res = await client.execute(
+    `SELECT DISTINCT ${selectCols} FROM ${quoteIdent(relation.lookupTable)}`
+  );
+
+  const depMap = new Map<string, string>();
+  const distritos: DistritosCatalog['distritos'] = [];
+  const seenDistrito = new Set<string>();
+
+  for (const row of res.rows) {
+    const record = row as Record<string, unknown>;
+    const depart = String(record[relation.lookupDepartCol] ?? '').trim();
+    const distrito = String(record[relation.lookupDistritoCol] ?? '').trim();
+    const departDes = relation.departDesCol
+      ? String(record[relation.departDesCol] ?? depart).trim()
+      : depart;
+    const distritoDes = relation.distritoDesCol
+      ? String(record[relation.distritoDesCol] ?? distrito).trim()
+      : distrito;
+
+    if (depart && !depMap.has(normalizeJoinCode(depart))) {
+      depMap.set(normalizeJoinCode(depart), departDes);
+    }
+
+    const distKey = `${normalizeJoinCode(depart)}::${normalizeJoinCode(distrito)}`;
+    if ((depart || distrito) && !seenDistrito.has(distKey)) {
+      seenDistrito.add(distKey);
+      distritos.push({ depart, distrito, departDes, distritoDes });
+    }
+  }
+
+  const departamentos: DistritosCatalog['departamentos'] = [];
+  const seenDep = new Set<string>();
+  for (const d of distritos) {
+    const norm = normalizeJoinCode(d.depart);
+    if (d.depart && !seenDep.has(norm)) {
+      seenDep.add(norm);
+      departamentos.push({
+        depart: d.depart,
+        departDes: depMap.get(norm) ?? d.departDes,
+      });
+    }
+  }
+
+  departamentos.sort((a, b) => a.departDes.localeCompare(b.departDes, 'es'));
+  distritos.sort((a, b) => a.distritoDes.localeCompare(b.distritoDes, 'es'));
+
+  const catalog = { departamentos, distritos };
+  distritosCatalogCache.set(key, { value: catalog, expiresAt: Date.now() + SCHEMA_CACHE_TTL_MS });
+  return catalog;
+}
+
+interface DistritosLookupTables {
+  pairMap: Map<string, DistritoEntry>;
+  departOnlyMap: Map<string, string>;
+}
+
+const distritosMapsCache = new Map<string, CacheEntry<DistritosLookupTables>>();
+
+async function getDistritosLookupTables(
+  client: Client,
+  relation: DistritosRelationInfo,
+  forceRefresh = false
+): Promise<DistritosLookupTables> {
+  const key = relation.lookupTable;
+  if (!forceRefresh) {
+    const cached = distritosMapsCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+  }
+
+  const selectCols = [
+    quoteIdent(relation.lookupDepartCol),
+    quoteIdent(relation.lookupDistritoCol),
+    relation.departDesCol ? quoteIdent(relation.departDesCol) : null,
+    relation.distritoDesCol ? quoteIdent(relation.distritoDesCol) : null,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const res = await client.execute(
+    `SELECT ${selectCols} FROM ${quoteIdent(relation.lookupTable)}`
+  );
+
+  const pairMap = new Map<string, DistritoEntry>();
+  const departOnlyMap = new Map<string, string>();
+
+  for (const row of res.rows) {
+    const record = row as Record<string, unknown>;
+    const rawDep = String(record[relation.lookupDepartCol] ?? '').trim();
+    const rawDis = String(record[relation.lookupDistritoCol] ?? '').trim();
+    const normDep = normalizeJoinCode(rawDep);
+    const normDis = normalizeJoinCode(rawDis);
+
+    const departDes = relation.departDesCol
+      ? record[relation.departDesCol] != null
+        ? String(record[relation.departDesCol]).trim()
+        : null
+      : null;
+    const distritoDes = relation.distritoDesCol
+      ? record[relation.distritoDesCol] != null
+        ? String(record[relation.distritoDesCol]).trim()
+        : null
+      : null;
+
+    const entry: DistritoEntry = { departDes, distritoDes };
+    const exactKey = `${rawDep}::${rawDis}`;
+    if (!pairMap.has(exactKey)) {
+      pairMap.set(exactKey, entry);
+    }
+    const normKey = `${normDep}::${normDis}`;
+    if (!pairMap.has(normKey)) {
+      pairMap.set(normKey, entry);
+    }
+
+    if (departDes) {
+      if (rawDep && !departOnlyMap.has(rawDep)) departOnlyMap.set(rawDep, departDes);
+      if (normDep && !departOnlyMap.has(normDep)) departOnlyMap.set(normDep, departDes);
+    }
+  }
+
+  const value = { pairMap, departOnlyMap };
+  distritosMapsCache.set(key, { value, expiresAt: Date.now() + SCHEMA_CACHE_TTL_MS });
+  return value;
+}
+
+function buildSelectClause(schema: DiscoveredSchema): string {
+  const rel = schema.relation;
+  if (!rel) {
+    return `SELECT p.* FROM ${quoteIdent(schema.activeTable)} p`;
+  }
+
+  const lkp = quoteIdent(rel.lookupTable);
+  const lkpDep = quoteIdent(rel.lookupDepartCol);
+  const lkpDis = quoteIdent(rel.lookupDistritoCol);
+  const srcDep = quoteIdent(rel.sourceDepartCol);
+  const srcDis = quoteIdent(rel.sourceDistritoCol);
+
+  const departExpr = rel.departDesCol
+    ? `COALESCE(d.${quoteIdent(rel.departDesCol)}, 'SIN DEPARTAMENTO') AS DEPARTAMENTO`
+    : `'SIN DEPARTAMENTO' AS DEPARTAMENTO`;
+  const distritoExpr = rel.distritoDesCol
+    ? `COALESCE(d.${quoteIdent(rel.distritoDesCol)}, 'SIN DISTRITO') AS DISTRITO_NOMBRE`
+    : `'SIN DISTRITO' AS DISTRITO_NOMBRE`;
+
+  return `SELECT p.*, ${departExpr}, ${distritoExpr} FROM ${quoteIdent(schema.activeTable)} p LEFT JOIN ${lkp} d ON p.${srcDep} = d.${lkpDep} AND p.${srcDis} = d.${lkpDis}`;
+}
+
+async function formatAndEnrichRows(
+  client: Client,
+  rawRows: Record<string, unknown>[],
+  schema: DiscoveredSchema
+): Promise<Record<string, unknown>[]> {
+  const rel = schema.relation;
+  const normalized = rawRows.map((raw) => {
+    const row = normalizeRow(raw, schema.columns);
+    if (rel) {
+      const rawDepName = raw.DEPARTAMENTO !== undefined && raw.DEPARTAMENTO !== null
+        ? String(raw.DEPARTAMENTO).trim()
+        : '';
+      const rawDisName = raw.DISTRITO_NOMBRE !== undefined && raw.DISTRITO_NOMBRE !== null
+        ? String(raw.DISTRITO_NOMBRE).trim()
+        : '';
+
+      if (rawDepName) {
+        row.DEPARTAMENTO = rawDepName;
+        row.DEPART_DES = rawDepName;
+      }
+      if (rawDisName) {
+        row.DISTRITO_NOMBRE = rawDisName;
+        row.DISTRITO_DES = rawDisName;
+      }
+    }
+    return row;
+  });
+
+  if (!rel || normalized.length === 0) {
+    return normalized;
+  }
+
+  const needsFallback = normalized.some(
+    (row) =>
+      (rel.departDesCol &&
+        (!row.DEPART_DES || row.DEPART_DES === 'SIN DEPARTAMENTO')) ||
+      (rel.distritoDesCol &&
+        (!row.DISTRITO_DES || row.DISTRITO_DES === 'SIN DISTRITO'))
+  );
+
+  if (!needsFallback) {
+    return normalized;
+  }
+
+  const { pairMap, departOnlyMap } = await getDistritosLookupTables(client, rel);
+  return normalized.map((row) => {
+    const rawDep = String(row[rel.sourceDepartCol] ?? '').trim();
+    const rawDis = String(row[rel.sourceDistritoCol] ?? '').trim();
+    const normDep = normalizeJoinCode(rawDep);
+    const normDis = normalizeJoinCode(rawDis);
+
+    const match =
+      pairMap.get(`${rawDep}::${rawDis}`) ?? pairMap.get(`${normDep}::${normDis}`);
+    const resolvedDep =
+      match?.departDes ?? departOnlyMap.get(rawDep) ?? departOnlyMap.get(normDep) ?? null;
+    const resolvedDis = match?.distritoDes ?? null;
+
+    const finalDep =
+      row.DEPART_DES && row.DEPART_DES !== 'SIN DEPARTAMENTO'
+        ? String(row.DEPART_DES)
+        : (resolvedDep ?? 'SIN DEPARTAMENTO');
+    const finalDis =
+      row.DISTRITO_DES && row.DISTRITO_DES !== 'SIN DISTRITO'
+        ? String(row.DISTRITO_DES)
+        : (resolvedDis ?? 'SIN DISTRITO');
+
+    return {
+      ...row,
+      ...(rel.departDesCol ? { DEPART_DES: finalDep, DEPARTAMENTO: finalDep } : {}),
+      ...(rel.distritoDesCol ? { DISTRITO_DES: finalDis, DISTRITO_NOMBRE: finalDis } : {}),
+    };
+  });
+}
+
+async function getCachedTableCount(
+  client: Client,
+  tableName: string,
+  forceRefresh = false
+): Promise<number> {
+  if (!forceRefresh) {
+    const cached = countCache.get(tableName);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+  }
+
+  const countRes = await client.execute(`SELECT COUNT(*) AS total FROM ${quoteIdent(tableName)}`);
+  const total = Number(countRes.rows[0]?.total ?? 0);
+  countCache.set(tableName, { value: total, expiresAt: Date.now() + COUNT_CACHE_TTL_MS });
+  return total;
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+function incrementLastChar(prefix: string): string | null {
+  if (!prefix) return null;
+  const lastCode = prefix.charCodeAt(prefix.length - 1);
+  if (lastCode >= 0xffff) return null;
+  return prefix.slice(0, -1) + String.fromCharCode(lastCode + 1);
+}
+
+function isIntegerColumnType(colType: string | null): boolean {
+  if (!colType) return false;
+  return colType.toUpperCase().includes('INT');
+}
+
+function buildExactValues(raw: string, colType: string | null): InValue[] {
+  const values: InValue[] = [];
+  if (/^\d+$/.test(raw)) {
+    const num = Number(raw);
+    if (Number.isSafeInteger(num)) {
+      if (isIntegerColumnType(colType)) {
+        values.push(num);
+        if (raw.startsWith('0') && raw.length > 1) {
+          values.push(raw);
+        }
+        return values;
+      }
+      values.push(raw);
+      values.push(num);
+      return values;
+    }
+  }
+  values.push(raw);
+  return values;
+}
+
+function normalizeRow(row: Record<string, unknown>, columns: ColumnInfo[]): Record<string, unknown> {
+  const normalized: Record<string, unknown> = {};
+  for (const col of columns) {
+    const val = row[col.name];
+    normalized[col.name] = typeof val === 'bigint' ? val.toString() : (val ?? null);
+  }
+  return normalized;
+}
+
+function sanitizeCsvCell(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  let str = String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function handleDbError(res: Response, err: unknown) {
+  const message = err instanceof Error ? err.message : 'Error desconocido al consultar Turso';
+  if (message === 'TURSO_NOT_CONFIGURED') {
+    return res.status(503).json({
+      configured: false,
+      error: 'Las variables TURSO_DATABASE_URL y TURSO_AUTH_TOKEN no están configuradas en el servidor.',
+    });
+  }
+  if (message === 'NO_TABLES_FOUND') {
+    return res.status(404).json({
+      configured: true,
+      error: 'No se encontraron tablas de usuario en la base de datos de Turso.',
+    });
+  }
+  console.error('[Turso Error]', message);
+  return res.status(500).json({
+    configured: true,
+    error: 'No se pudo completar la consulta en Turso. Verifica la conexión y la estructura de la tabla.',
+    detail: message,
+  });
+}
+
+export function createApiApp() {
+  const app = express();
+  app.use(express.json({ limit: '4mb' }));
+
+  app.get('/api/auth/state', async (req: Request, res: Response) => {
+    const config = getTursoConfig();
+    if (!config) {
+      return res.json({
+        configured: false,
+        needsSetup: false,
+        authenticated: false,
+        user: null,
+        settings: DEFAULT_SITE_SETTINGS,
+      });
+    }
+    try {
+      const client = getTursoClient();
+      await ensureAppTables(client);
+      const [countRes, settings, resolved] = await Promise.all([
+        client.execute(`SELECT COUNT(*) AS cnt FROM "__padron_app_users"`),
+        getStoredSiteSettings(client),
+        resolveSessionUser(req, client),
+      ]);
+      const userCount = Number(countRes.rows[0]?.cnt ?? 0);
+      return res.json({
+        configured: true,
+        needsSetup: userCount === 0,
+        authenticated: Boolean(resolved),
+        user: resolved?.user ?? null,
+        settings,
+      });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  app.post('/api/auth/setup', async (req: Request, res: Response) => {
+    const config = getTursoConfig();
+    if (!config) {
+      return res.status(503).json({ error: 'Turso no está configurado en el servidor.' });
+    }
+
+    const usernameRaw = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+    const fullNameRaw = typeof req.body?.fullName === 'string' ? req.body.fullName.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!/^[a-z0-9_.-]{3,32}$/.test(usernameRaw)) {
+      return res.status(400).json({
+        error: 'El usuario debe tener entre 3 y 32 caracteres (letras, números, punto o guion).',
+      });
+    }
+    if (fullNameRaw.length < 2 || fullNameRaw.length > 80) {
+      return res.status(400).json({ error: 'Ingresa un nombre completo válido.' });
+    }
+    if (password.length < 8 || password.length > 128) {
+      return res.status(400).json({
+        error: 'La contraseña inicial del administrador debe tener al menos 8 caracteres.',
+      });
+    }
+
+    try {
+      const client = getTursoClient();
+      await ensureAppTables(client);
+      const countRes = await client.execute(`SELECT COUNT(*) AS cnt FROM "__padron_app_users"`);
+      if (Number(countRes.rows[0]?.cnt ?? 0) > 0) {
+        return res.status(409).json({
+          error: 'El sistema ya cuenta con un administrador configurado. Inicia sesión.',
+        });
+      }
+
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const passwordHash = await hashPassword(password);
+      const permissionsJson = JSON.stringify(ROLE_PRESETS.admin);
+
+      await client.execute({
+        sql: `INSERT INTO "__padron_app_users" (id, username, full_name, password_hash, role, permissions_json, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        args: [id, usernameRaw, fullNameRaw, passwordHash, 'admin', permissionsJson, now, now],
+      });
+
+      const token = generateSessionToken();
+      await client.execute({
+        sql: `INSERT INTO "__padron_app_sessions" (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)`,
+        args: [hashSessionToken(token), id, Date.now() + SESSION_TTL_MS, now],
+      });
+
+      const settings = await getStoredSiteSettings(client);
+      return res.status(201).json({
+        token,
+        user: {
+          id,
+          username: usernameRaw,
+          fullName: fullNameRaw,
+          role: 'admin' as UserRole,
+          permissions: ROLE_PRESETS.admin,
+          active: true,
+          createdAt: now,
+          updatedAt: now,
+        },
+        settings,
+      });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  app.post('/api/auth/login', async (req: Request, res: Response) => {
+    const config = getTursoConfig();
+    if (!config) {
+      return res.status(503).json({ error: 'Turso no está configurado en el servidor.' });
+    }
+    const username = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!username || !password) {
+      return res.status(400).json({ error: 'Ingresa usuario y contraseña.' });
+    }
+
+    try {
+      const client = getTursoClient();
+      await ensureAppTables(client);
+      await client.execute({
+        sql: `DELETE FROM "__padron_app_sessions" WHERE expires_at <= ?`,
+        args: [Date.now()],
+      });
+
+      const userRes = await client.execute({
+        sql: `SELECT * FROM "__padron_app_users" WHERE username = ? LIMIT 1`,
+        args: [username],
+      });
+      if (userRes.rows.length === 0) {
+        return res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+      }
+      const rawRow = userRes.rows[0] as Record<string, unknown>;
+      const valid = await verifyPassword(password, String(rawRow.password_hash ?? ''));
+      if (!valid) {
+        return res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+      }
+      const user = mapUserRow(rawRow);
+      if (!user.active) {
+        return res.status(403).json({
+          error: 'Tu cuenta se encuentra desactivada. Contacta al administrador.',
+        });
+      }
+
+      const token = generateSessionToken();
+      const now = new Date().toISOString();
+      await client.execute({
+        sql: `INSERT INTO "__padron_app_sessions" (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)`,
+        args: [hashSessionToken(token), user.id, Date.now() + SESSION_TTL_MS, now],
+      });
+      const settings = await getStoredSiteSettings(client);
+      return res.json({ token, user, settings });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  app.post('/api/auth/logout', requireAuth, async (req: Request, res: Response) => {
+    try {
+      const client = getTursoClient();
+      const tokenHash = (req as AuthenticatedRequest).authTokenHash;
+      if (tokenHash) {
+        await client.execute({
+          sql: `DELETE FROM "__padron_app_sessions" WHERE token_hash = ?`,
+          args: [tokenHash],
+        });
+      }
+      return res.json({ ok: true });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  app.get(
+    '/api/admin/users',
+    requireAuth,
+    requirePermission('canManageUsers'),
+    async (_req: Request, res: Response) => {
+      try {
+        const client = getTursoClient();
+        await ensureAppTables(client);
+        const rowsRes = await client.execute(
+          `SELECT id, username, full_name, role, permissions_json, active, created_at, updated_at FROM "__padron_app_users" ORDER BY created_at ASC`
+        );
+        const users = rowsRes.rows.map((r) => mapUserRow(r as Record<string, unknown>));
+        return res.json({ users });
+      } catch (err) {
+        return handleDbError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/users',
+    requireAuth,
+    requirePermission('canManageUsers'),
+    async (req: Request, res: Response) => {
+      const username = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+      const fullName = typeof req.body?.fullName === 'string' ? req.body.fullName.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const role = normalizeRole(req.body?.role);
+      const active = typeof req.body?.active === 'boolean' ? req.body.active : true;
+      const permissions = normalizePermissions(role, req.body?.permissions);
+
+      if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
+        return res.status(400).json({
+          error: 'El usuario debe tener entre 3 y 32 caracteres (letras, números, punto o guion).',
+        });
+      }
+      if (fullName.length < 2 || fullName.length > 80) {
+        return res.status(400).json({ error: 'Ingresa un nombre completo válido.' });
+      }
+      if (password.length < 6 || password.length > 128) {
+        return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
+      }
+
+      try {
+        const client = getTursoClient();
+        await ensureAppTables(client);
+        const existing = await client.execute({
+          sql: `SELECT id FROM "__padron_app_users" WHERE username = ? LIMIT 1`,
+          args: [username],
+        });
+        if (existing.rows.length > 0) {
+          return res.status(409).json({ error: `El usuario "${username}" ya existe.` });
+        }
+
+        const id = crypto.randomUUID();
+        const now = new Date().toISOString();
+        const passwordHash = await hashPassword(password);
+
+        await client.execute({
+          sql: `INSERT INTO "__padron_app_users" (id, username, full_name, password_hash, role, permissions_json, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            id,
+            username,
+            fullName,
+            passwordHash,
+            role,
+            JSON.stringify(permissions),
+            active ? 1 : 0,
+            now,
+            now,
+          ],
+        });
+
+        return res.status(201).json({
+          user: {
+            id,
+            username,
+            fullName,
+            role,
+            permissions,
+            active,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+      } catch (err) {
+        return handleDbError(res, err);
+      }
+    }
+  );
+
+  app.put(
+    '/api/admin/users/:id',
+    requireAuth,
+    requirePermission('canManageUsers'),
+    async (req: Request, res: Response) => {
+      const targetId = String(req.params.id ?? '').trim();
+      const actor = (req as AuthenticatedRequest).authUser!;
+      if (!targetId) {
+        return res.status(400).json({ error: 'ID de usuario inválido.' });
+      }
+
+      const fullName = typeof req.body?.fullName === 'string' ? req.body.fullName.trim() : '';
+      const role = normalizeRole(req.body?.role);
+      const active = typeof req.body?.active === 'boolean' ? req.body.active : true;
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const permissions = normalizePermissions(role, req.body?.permissions);
+
+      if (fullName.length < 2 || fullName.length > 80) {
+        return res.status(400).json({ error: 'Ingresa un nombre completo válido.' });
+      }
+      if (password.length > 0 && (password.length < 6 || password.length > 128)) {
+        return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+      }
+
+      try {
+        const client = getTursoClient();
+        await ensureAppTables(client);
+        const targetRes = await client.execute({
+          sql: `SELECT * FROM "__padron_app_users" WHERE id = ? LIMIT 1`,
+          args: [targetId],
+        });
+        if (targetRes.rows.length === 0) {
+          return res.status(404).json({ error: 'Usuario no encontrado.' });
+        }
+        const existingUser = mapUserRow(targetRes.rows[0] as Record<string, unknown>);
+
+        if (existingUser.role === 'admin' && (role !== 'admin' || !active)) {
+          const adminCountRes = await client.execute(
+            `SELECT COUNT(*) AS cnt FROM "__padron_app_users" WHERE role = 'admin' AND active = 1`
+          );
+          if (Number(adminCountRes.rows[0]?.cnt ?? 0) <= 1) {
+            return res.status(400).json({
+              error: 'Debe permanecer al menos un administrador activo en el sistema.',
+            });
+          }
+        }
+        if (actor.id === targetId && !active) {
+          return res.status(400).json({ error: 'No puedes desactivar tu propia cuenta activa.' });
+        }
+
+        const now = new Date().toISOString();
+        if (password.length > 0) {
+          const passwordHash = await hashPassword(password);
+          await client.execute({
+            sql: `UPDATE "__padron_app_users" SET full_name = ?, role = ?, permissions_json = ?, active = ?, password_hash = ?, updated_at = ? WHERE id = ?`,
+            args: [
+              fullName,
+              role,
+              JSON.stringify(permissions),
+              active ? 1 : 0,
+              passwordHash,
+              now,
+              targetId,
+            ],
+          });
+        } else {
+          await client.execute({
+            sql: `UPDATE "__padron_app_users" SET full_name = ?, role = ?, permissions_json = ?, active = ?, updated_at = ? WHERE id = ?`,
+            args: [fullName, role, JSON.stringify(permissions), active ? 1 : 0, now, targetId],
+          });
+        }
+
+        if (!active) {
+          await client.execute({
+            sql: `DELETE FROM "__padron_app_sessions" WHERE user_id = ?`,
+            args: [targetId],
+          });
+        }
+
+        return res.json({
+          user: {
+            ...existingUser,
+            fullName,
+            role,
+            permissions,
+            active,
+            updatedAt: now,
+          },
+        });
+      } catch (err) {
+        return handleDbError(res, err);
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admin/users/:id',
+    requireAuth,
+    requirePermission('canManageUsers'),
+    async (req: Request, res: Response) => {
+      const targetId = String(req.params.id ?? '').trim();
+      const actor = (req as AuthenticatedRequest).authUser!;
+      if (!targetId) {
+        return res.status(400).json({ error: 'ID de usuario inválido.' });
+      }
+      if (actor.id === targetId) {
+        return res.status(400).json({ error: 'No puedes eliminar tu propia cuenta en sesión.' });
+      }
+
+      try {
+        const client = getTursoClient();
+        await ensureAppTables(client);
+        const targetRes = await client.execute({
+          sql: `SELECT * FROM "__padron_app_users" WHERE id = ? LIMIT 1`,
+          args: [targetId],
+        });
+        if (targetRes.rows.length === 0) {
+          return res.status(404).json({ error: 'Usuario no encontrado.' });
+        }
+        const targetUser = mapUserRow(targetRes.rows[0] as Record<string, unknown>);
+        if (targetUser.role === 'admin' && targetUser.active) {
+          const adminCountRes = await client.execute(
+            `SELECT COUNT(*) AS cnt FROM "__padron_app_users" WHERE role = 'admin' AND active = 1`
+          );
+          if (Number(adminCountRes.rows[0]?.cnt ?? 0) <= 1) {
+            return res.status(400).json({
+              error: 'No se puede eliminar al último administrador activo.',
+            });
+          }
+        }
+
+        await client.execute({
+          sql: `DELETE FROM "__padron_app_sessions" WHERE user_id = ?`,
+          args: [targetId],
+        });
+        await client.execute({
+          sql: `DELETE FROM "__padron_app_users" WHERE id = ?`,
+          args: [targetId],
+        });
+        return res.json({ ok: true });
+      } catch (err) {
+        return handleDbError(res, err);
+      }
+    }
+  );
+
+  app.get('/api/admin/settings', requireAuth, async (_req: Request, res: Response) => {
+    try {
+      const client = getTursoClient();
+      const settings = await getStoredSiteSettings(client);
+      return res.json({ settings });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  app.put(
+    '/api/admin/settings',
+    requireAuth,
+    requirePermission('canCustomizeSite'),
+    async (req: Request, res: Response) => {
+      try {
+        const client = getTursoClient();
+        await ensureAppTables(client);
+        const settings = sanitizeSiteSettings(req.body?.settings ?? req.body);
+        const now = new Date().toISOString();
+        await client.execute({
+          sql: `INSERT INTO "__padron_app_settings" (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+          args: ['site_config', JSON.stringify(settings), now],
+        });
+        cachedSiteSettings = { value: settings, expiresAt: Date.now() + SCHEMA_CACHE_TTL_MS };
+        return res.json({ settings });
+      } catch (err) {
+        return handleDbError(res, err);
+      }
+    }
+  );
+
+  app.get('/api/padron/status', requireAuth, async (req: Request, res: Response) => {
+    const config = getTursoConfig();
+    if (!config) {
+      return res.json({
+        configured: false,
+        connected: false,
+        requiredEnv: ['TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN'],
+        optionalEnv: ['TURSO_TABLE_NAME'],
+      });
+    }
+
+    const requestedTable = typeof req.query.table === 'string' ? req.query.table.trim() : undefined;
+    const forceRefresh = req.query.refresh === '1';
+
+    try {
+      const client = getTursoClient();
+      const schema = await discoverSchema(client, requestedTable, forceRefresh);
+      const cachedTotal = countCache.get(schema.activeTable);
+      return res.json({
+        configured: true,
+        connected: true,
+        tables: schema.tables,
+        activeTable: schema.activeTable,
+        cedulaColumn: schema.cedulaColumn,
+        columns: schema.columns,
+        indexes: schema.indexes,
+        hasCedulaIndex: schema.hasCedulaIndex,
+        relation: schema.relation,
+        totalRows:
+          cachedTotal && cachedTotal.expiresAt > Date.now() ? cachedTotal.value : undefined,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error de conexión';
+      if (message === 'NO_TABLES_FOUND') {
+        return res.json({
+          configured: true,
+          connected: true,
+          tables: [],
+          activeTable: null,
+          cedulaColumn: null,
+          columns: [],
+          indexes: [],
+          hasCedulaIndex: false,
+          relation: null,
+          totalRows: 0,
+          warning: 'Conexión exitosa, pero la base de datos no contiene tablas todavía.',
+        });
+      }
+      return res.status(500).json({
+        configured: true,
+        connected: false,
+        error: message,
+      });
+    }
+  });
+
+  app.get('/api/padron/count', requireAuth, async (req: Request, res: Response) => {
+    const requestedTable = typeof req.query.table === 'string' ? req.query.table.trim() : undefined;
+    const forceRefresh = req.query.refresh === '1';
+
+    try {
+      const client = getTursoClient();
+      const schema = await discoverSchema(client, requestedTable);
+      const totalRows = await getCachedTableCount(client, schema.activeTable, forceRefresh);
+      return res.json({ table: schema.activeTable, totalRows });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  app.post(
+    '/api/padron/ensure-index',
+    requireAuth,
+    requirePermission('canSchema'),
+    async (req: Request, res: Response) => {
+    const requestedTable = typeof req.body?.table === 'string' ? req.body.table.trim() : undefined;
+
+    try {
+      const client = getTursoClient();
+      const schema = await discoverSchema(client, requestedTable);
+      if (!schema.cedulaColumn) {
+        return res.status(400).json({
+          error: `La tabla "${schema.activeTable}" no contiene una columna N_CEDULA.`,
+        });
+      }
+
+      const indexName = `idx_${schema.activeTable}_${schema.cedulaColumn}`.slice(0, 63);
+      if (!isSafeIdentifier(indexName)) {
+        return res.status(400).json({ error: 'Nombre de índice inválido.' });
+      }
+
+      const start = performance.now();
+      await client.execute(
+        `CREATE INDEX IF NOT EXISTS ${quoteIdent(indexName)} ON ${quoteIdent(schema.activeTable)} (${quoteIdent(schema.cedulaColumn)})`
+      );
+
+      if (schema.relation) {
+        const rel = schema.relation;
+        const relIdxName = `idx_${rel.lookupTable}_${rel.lookupDepartCol}_${rel.lookupDistritoCol}`.slice(
+          0,
+          63
+        );
+        if (isSafeIdentifier(relIdxName)) {
+          await client.execute(
+            `CREATE INDEX IF NOT EXISTS ${quoteIdent(relIdxName)} ON ${quoteIdent(rel.lookupTable)} (${quoteIdent(rel.lookupDepartCol)}, ${quoteIdent(rel.lookupDistritoCol)})`
+          );
+        }
+      }
+
+      const elapsedMs = Math.round((performance.now() - start) * 100) / 100;
+      const updated = await discoverSchema(client, schema.activeTable, true);
+
+      return res.json({
+        ok: true,
+        indexName,
+        elapsedMs,
+        schema: updated,
+      });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  app.get('/api/padron/distritos', requireAuth, async (req: Request, res: Response) => {
+    const requestedTable = typeof req.query.table === 'string' ? req.query.table.trim() : undefined;
+    try {
+      const client = getTursoClient();
+      const schema = await discoverSchema(client, requestedTable);
+      if (!schema.relation) {
+        return res.json({
+          available: false,
+          departamentos: [],
+          distritos: [],
+        });
+      }
+      const catalog = await getDistritosCatalog(client, schema.relation);
+      return res.json({
+        available: true,
+        ...catalog,
+      });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  app.get(
+    '/api/padron/lookup',
+    requireAuth,
+    requirePermission('canLookup'),
+    async (req: Request, res: Response) => {
+      const rawCedula = typeof req.query.cedula === 'string' ? req.query.cedula.trim() : '';
+      const requestedTable = typeof req.query.table === 'string' ? req.query.table.trim() : undefined;
+      const mode = 'exact';
+
+      if (!rawCedula || rawCedula.length > 64) {
+        return res.status(400).json({
+          error: 'Ingresa un número de N_CEDULA válido para consultar.',
+        });
+      }
+
+    try {
+      const client = getTursoClient();
+      const schema = await discoverSchema(client, requestedTable);
+
+      if (!schema.cedulaColumn) {
+        return res.status(400).json({
+          error: `La tabla "${schema.activeTable}" no posee el campo índice N_CEDULA.`,
+        });
+      }
+
+      const selectFrom = buildSelectClause(schema);
+      const cIdent = `p.${quoteIdent(schema.cedulaColumn)}`;
+      const start = performance.now();
+
+      const whereParts: string[] = [];
+      const whereArgs: InValue[] = [];
+
+      const candidates = new Set<InValue>(
+        buildExactValues(rawCedula, schema.cedulaColumnType)
+      );
+      const compact = rawCedula.replace(/[-\s]/g, '');
+      if (compact.length > 0 && compact !== rawCedula) {
+        for (const v of buildExactValues(compact, schema.cedulaColumnType)) {
+          candidates.add(v);
+        }
+      }
+
+      const args = Array.from(candidates);
+      if (args.length === 1) {
+        whereParts.push(`${cIdent} = ?`);
+      } else {
+        whereParts.push(`${cIdent} IN (${args.map(() => '?').join(', ')})`);
+      }
+      whereArgs.push(...args);
+
+      const whereSql = `WHERE ${whereParts.join(' AND ')}`;
+
+      const resQuery = await client.execute({
+        sql: `${selectFrom} ${whereSql} LIMIT 25`,
+        args: whereArgs,
+      });
+
+      const items = await formatAndEnrichRows(
+        client,
+        resQuery.rows as Record<string, unknown>[],
+        schema
+      );
+      const queryTimeMs = Math.round((performance.now() - start) * 100) / 100;
+
+      return res.json({
+        items,
+        count: items.length,
+        queryTimeMs,
+        table: schema.activeTable,
+        cedulaColumn: schema.cedulaColumn,
+        columns: schema.columns,
+        hasCedulaIndex: schema.hasCedulaIndex,
+        relation: schema.relation,
+        mode,
+      });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  app.get(
+    '/api/padron/list',
+    requireAuth,
+    requirePermission('canExplorer'),
+    async (req: Request, res: Response) => {
+    const requestedTable = typeof req.query.table === 'string' ? req.query.table.trim() : undefined;
+    const search = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+    const searchColReq = typeof req.query.searchCol === 'string' ? req.query.searchCol.trim() : '';
+    const pageRaw = Number.parseInt(String(req.query.page ?? '1'), 10);
+    const pageSizeRaw = Number.parseInt(String(req.query.pageSize ?? '25'), 10);
+    const sortDir = req.query.sortDir === 'DESC' ? 'DESC' : 'ASC';
+
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? pageRaw : 1;
+    const pageSize = Number.isFinite(pageSizeRaw)
+      ? Math.min(Math.max(pageSizeRaw, 10), 100)
+      : 25;
+    const offset = (page - 1) * pageSize;
+
+    try {
+      const client = getTursoClient();
+      const schema = await discoverSchema(client, requestedTable);
+      const tIdent = quoteIdent(schema.activeTable);
+      const orderCol = schema.cedulaColumn ?? schema.baseColumns[0]?.name;
+
+      if (!orderCol) {
+        return res.json({
+          items: [],
+          total: 0,
+          page,
+          pageSize,
+          totalPages: 0,
+          columns: [],
+          table: schema.activeTable,
+          cedulaColumn: null,
+          relation: schema.relation,
+          queryTimeMs: 0,
+        });
+      }
+
+      const allowedSearchCol =
+        searchColReq && schema.columns.some((c) => c.name === searchColReq)
+          ? searchColReq
+          : orderCol;
+
+      let whereClause = '';
+      const args: InValue[] = [];
+
+      if (search.length > 0) {
+        const rel = schema.relation;
+        const isRelDepartDes = rel && allowedSearchCol === 'DEPART_DES' && rel.departDesCol;
+        const isRelDistritoDes = rel && allowedSearchCol === 'DISTRITO_DES' && rel.distritoDesCol;
+
+        if (isRelDepartDes || isRelDistritoDes) {
+          const targetLkpCol = isRelDepartDes ? rel.departDesCol! : rel.distritoDesCol!;
+          whereClause = `WHERE EXISTS (
+            SELECT 1 FROM ${quoteIdent(rel.lookupTable)} d_sub
+            WHERE d_sub.${quoteIdent(rel.lookupDepartCol)} = p.${quoteIdent(rel.sourceDepartCol)}
+              AND d_sub.${quoteIdent(rel.lookupDistritoCol)} = p.${quoteIdent(rel.sourceDistritoCol)}
+              AND d_sub.${quoteIdent(targetLkpCol)} LIKE ? ESCAPE '\\'
+          )`;
+          args.push(`%${escapeLike(search)}%`);
+        } else {
+          const sIdent = `p.${quoteIdent(allowedSearchCol)}`;
+          const isCedulaSearch = allowedSearchCol === schema.cedulaColumn;
+          const upperBound = isCedulaSearch ? incrementLastChar(search) : null;
+
+          if (isCedulaSearch && !isIntegerColumnType(schema.cedulaColumnType) && upperBound) {
+            whereClause = `WHERE ${sIdent} >= ? AND ${sIdent} < ?`;
+            args.push(search, upperBound);
+          } else if (isCedulaSearch) {
+            whereClause = `WHERE ${sIdent} LIKE ? ESCAPE '\\'`;
+            args.push(`${escapeLike(search)}%`);
+          } else {
+            whereClause = `WHERE ${sIdent} LIKE ? ESCAPE '\\'`;
+            args.push(`%${escapeLike(search)}%`);
+          }
+        }
+      }
+
+      const start = performance.now();
+      const totalPromise =
+        whereClause === ''
+          ? getCachedTableCount(client, schema.activeTable)
+          : client
+              .execute({
+                sql: `SELECT COUNT(*) AS total FROM ${tIdent} AS p ${whereClause}`,
+                args,
+              })
+              .then((r) => Number(r.rows[0]?.total ?? 0));
+
+      const selectFrom = buildSelectClause(schema);
+      const listPromise = client.execute({
+        sql: `${selectFrom} ${whereClause} ORDER BY p.${quoteIdent(orderCol)} ${sortDir} LIMIT ? OFFSET ?`,
+        args: [...args, pageSize, offset],
+      });
+
+      const [total, listRes] = await Promise.all([totalPromise, listPromise]);
+      const items = await formatAndEnrichRows(
+        client,
+        listRes.rows as Record<string, unknown>[],
+        schema
+      );
+      const queryTimeMs = Math.round((performance.now() - start) * 100) / 100;
+
+      return res.json({
+        items,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.ceil(total / pageSize),
+        columns: schema.columns,
+        table: schema.activeTable,
+        cedulaColumn: schema.cedulaColumn,
+        relation: schema.relation,
+        searchCol: allowedSearchCol,
+        queryTimeMs,
+      });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  app.post(
+    '/api/padron/batch',
+    requireAuth,
+    requirePermission('canBatch'),
+    async (req: Request, res: Response) => {
+    const rawList = Array.isArray(req.body?.cedulas) ? req.body.cedulas : [];
+    const requestedTable = typeof req.body?.table === 'string' ? req.body.table.trim() : undefined;
+
+    const cleaned: string[] = [];
+    const seen = new Set<string>();
+    for (const item of rawList) {
+      if (typeof item !== 'string' && typeof item !== 'number') continue;
+      const val = String(item).trim();
+      if (!val || val.length > 64 || seen.has(val)) continue;
+      seen.add(val);
+      cleaned.push(val);
+      if (cleaned.length >= 200) break;
+    }
+
+    if (cleaned.length === 0) {
+      return res.status(400).json({
+        error: 'Proporciona al menos una cédula válida para la verificación por lote (máximo 200).',
+      });
+    }
+
+    try {
+      const client = getTursoClient();
+      const schema = await discoverSchema(client, requestedTable);
+      if (!schema.cedulaColumn) {
+        return res.status(400).json({
+          error: `La tabla "${schema.activeTable}" no contiene la columna N_CEDULA.`,
+        });
+      }
+
+      const selectFrom = buildSelectClause(schema);
+      const cIdent = `p.${quoteIdent(schema.cedulaColumn)}`;
+      const queryValues: InValue[] = [];
+      const seenQueryVals = new Set<string | number>();
+
+      for (const item of cleaned) {
+        for (const v of buildExactValues(item, schema.cedulaColumnType)) {
+          if (typeof v === 'string' || typeof v === 'number') {
+            if (!seenQueryVals.has(v)) {
+              seenQueryVals.add(v);
+              queryValues.push(v);
+            }
+          }
+        }
+      }
+
+      const placeholders = queryValues.map(() => '?').join(', ');
+
+      const start = performance.now();
+      const batchRes = await client.execute({
+        sql: `${selectFrom} WHERE ${cIdent} IN (${placeholders})`,
+        args: queryValues,
+      });
+      const items = await formatAndEnrichRows(
+        client,
+        batchRes.rows as Record<string, unknown>[],
+        schema
+      );
+      const queryTimeMs = Math.round((performance.now() - start) * 100) / 100;
+
+      const foundSet = new Set(items.map((r) => String(r[schema.cedulaColumn!] ?? '')));
+      const missingCedulas = cleaned.filter((c) => !foundSet.has(c));
+
+      return res.json({
+        totalRequested: cleaned.length,
+        matchedCount: items.length,
+        missingCount: missingCedulas.length,
+        items,
+        missingCedulas,
+        columns: schema.columns,
+        cedulaColumn: schema.cedulaColumn,
+        table: schema.activeTable,
+        relation: schema.relation,
+        queryTimeMs,
+      });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  app.get(
+    '/api/padron/export',
+    requireAuth,
+    requirePermission('canExport'),
+    async (req: Request, res: Response) => {
+    const requestedTable = typeof req.query.table === 'string' ? req.query.table.trim() : undefined;
+    const search = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+    const searchColReq = typeof req.query.searchCol === 'string' ? req.query.searchCol.trim() : '';
+
+    try {
+      const client = getTursoClient();
+      const schema = await discoverSchema(client, requestedTable);
+      const orderCol = schema.cedulaColumn ?? schema.baseColumns[0]?.name;
+
+      if (!orderCol) {
+        return res.status(400).json({ error: 'La tabla no tiene columnas exportables.' });
+      }
+
+      const allowedSearchCol =
+        searchColReq && schema.columns.some((c) => c.name === searchColReq)
+          ? searchColReq
+          : orderCol;
+
+      let whereClause = '';
+      const args: InValue[] = [];
+      if (search.length > 0) {
+        const rel = schema.relation;
+        const isRelDepartDes = rel && allowedSearchCol === 'DEPART_DES' && rel.departDesCol;
+        const isRelDistritoDes = rel && allowedSearchCol === 'DISTRITO_DES' && rel.distritoDesCol;
+
+        if (isRelDepartDes || isRelDistritoDes) {
+          const targetLkpCol = isRelDepartDes ? rel.departDesCol! : rel.distritoDesCol!;
+          whereClause = `WHERE EXISTS (
+            SELECT 1 FROM ${quoteIdent(rel.lookupTable)} d_sub
+            WHERE d_sub.${quoteIdent(rel.lookupDepartCol)} = p.${quoteIdent(rel.sourceDepartCol)}
+              AND d_sub.${quoteIdent(rel.lookupDistritoCol)} = p.${quoteIdent(rel.sourceDistritoCol)}
+              AND d_sub.${quoteIdent(targetLkpCol)} LIKE ? ESCAPE '\\'
+          )`;
+          args.push(`%${escapeLike(search)}%`);
+        } else {
+          const sIdent = `p.${quoteIdent(allowedSearchCol)}`;
+          const isCedulaSearch = allowedSearchCol === schema.cedulaColumn;
+          const upperBound = isCedulaSearch ? incrementLastChar(search) : null;
+
+          if (isCedulaSearch && !isIntegerColumnType(schema.cedulaColumnType) && upperBound) {
+            whereClause = `WHERE ${sIdent} >= ? AND ${sIdent} < ?`;
+            args.push(search, upperBound);
+          } else if (isCedulaSearch) {
+            whereClause = `WHERE ${sIdent} LIKE ? ESCAPE '\\'`;
+            args.push(`${escapeLike(search)}%`);
+          } else {
+            whereClause = `WHERE ${sIdent} LIKE ? ESCAPE '\\'`;
+            args.push(`%${escapeLike(search)}%`);
+          }
+        }
+      }
+
+      const selectFrom = buildSelectClause(schema);
+      const exportRes = await client.execute({
+        sql: `${selectFrom} ${whereClause} ORDER BY p.${quoteIdent(orderCol)} ASC LIMIT 5000`,
+        args,
+      });
+      const enrichedRows = await formatAndEnrichRows(
+        client,
+        exportRes.rows as Record<string, unknown>[],
+        schema
+      );
+
+      const headerLine = schema.columns.map((c) => sanitizeCsvCell(c.name)).join(',');
+      const bodyLines = enrichedRows.map((row) =>
+        schema.columns.map((c) => sanitizeCsvCell(row[c.name])).join(',')
+      );
+
+      const csv = '\uFEFF' + [headerLine, ...bodyLines].join('\r\n');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="padron_${schema.activeTable}.csv"`
+      );
+      return res.send(csv);
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
+  const httpServer = http.createServer(app);
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Servidor Padrón Turso activo en http://0.0.0.0:${PORT}`);
+  });
+}
+
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error('Error fatal al iniciar el servidor:', err);
+    process.exit(1);
+  });
+}

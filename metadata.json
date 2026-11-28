@@ -1,0 +1,6 @@
+{
+  "name": "Padrón General 2026 - Dani Centurión Senador 2028",
+  "description": "ANR - Partido Colorado. Padrón de consulta indexado por N_CEDULA con relación territorial de departamentos y distritos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
