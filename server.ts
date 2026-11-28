@@ -162,6 +162,8 @@ interface SiteSettings {
   searchPlaceholder: string;
   footerProgramInfo: string;
   footerDeveloperInfo: string;
+  contactEmail: string;
+  contactWhatsapp: string;
   bannerImageUrl: string;
   faviconImageUrl: string;
   coverBgColor: string;
@@ -188,6 +190,8 @@ const DEFAULT_SITE_SETTINGS: SiteSettings = {
   searchPlaceholder: 'Ingresa número de N_CEDULA (ej. 1234567)',
   footerProgramInfo: 'Padrón General 2026 · Sistema de Consulta Electoral',
   footerDeveloperInfo: 'Desarrollado por Luis Treviso',
+  contactEmail: 'luistreviso@gmail.com',
+  contactWhatsapp: '',
   bannerImageUrl: '/assets/images/senator_campaign_banner_1795825955697.jpg',
   faviconImageUrl: '/assets/images/padron_anr_favicon_1795825954614.jpg',
   coverBgColor: '#0A0A0A',
@@ -272,6 +276,20 @@ function sanitizeText(val: unknown, fallback: string, maxLen = 160): string {
   return trimmed.slice(0, maxLen);
 }
 
+function sanitizeOptionalEmail(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim().slice(0, 120);
+  if (!trimmed) return '';
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? trimmed : fallback;
+}
+
+function sanitizeOptionalPhone(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim().slice(0, 32);
+  if (!trimmed) return '';
+  return trimmed.replace(/[^\d+\s()-]/g, '').trim();
+}
+
 function sanitizeColor(val: unknown, fallback: string): string {
   if (typeof val !== 'string') return fallback;
   const trimmed = val.trim();
@@ -340,6 +358,8 @@ function sanitizeSiteSettings(input: unknown): SiteSettings {
     searchPlaceholder: sanitizeText(obj.searchPlaceholder, DEFAULT_SITE_SETTINGS.searchPlaceholder, 140),
     footerProgramInfo: sanitizeText(obj.footerProgramInfo, DEFAULT_SITE_SETTINGS.footerProgramInfo, 200),
     footerDeveloperInfo: sanitizeText(obj.footerDeveloperInfo, DEFAULT_SITE_SETTINGS.footerDeveloperInfo, 160),
+    contactEmail: sanitizeOptionalEmail(obj.contactEmail, DEFAULT_SITE_SETTINGS.contactEmail),
+    contactWhatsapp: sanitizeOptionalPhone(obj.contactWhatsapp, DEFAULT_SITE_SETTINGS.contactWhatsapp),
     bannerImageUrl: sanitizeImageSource(obj.bannerImageUrl, DEFAULT_SITE_SETTINGS.bannerImageUrl),
     faviconImageUrl: sanitizeImageSource(obj.faviconImageUrl, DEFAULT_SITE_SETTINGS.faviconImageUrl),
     coverBgColor: sanitizeColor(obj.coverBgColor, DEFAULT_SITE_SETTINGS.coverBgColor),
@@ -380,12 +400,17 @@ function hashSessionToken(token: string): string {
 }
 
 function extractClientIp(req: Request): string {
+  const vercelForwarded = req.headers['x-vercel-forwarded-for'];
+  const rawVercelForwarded = Array.isArray(vercelForwarded) ? vercelForwarded[0] : vercelForwarded;
+  const firstVercelForwarded =
+    typeof rawVercelForwarded === 'string' ? rawVercelForwarded.split(',')[0]?.trim() : '';
   const forwarded = req.headers['x-forwarded-for'];
   const rawForwarded = Array.isArray(forwarded) ? forwarded[0] : forwarded;
   const firstForwarded = typeof rawForwarded === 'string' ? rawForwarded.split(',')[0]?.trim() : '';
   const realIpHeader = req.headers['x-real-ip'];
   const cfIpHeader = req.headers['cf-connecting-ip'];
   const rawIp =
+    firstVercelForwarded ||
     firstForwarded ||
     (typeof cfIpHeader === 'string' ? cfIpHeader.trim() : '') ||
     (typeof realIpHeader === 'string' ? realIpHeader.trim() : '') ||
@@ -627,14 +652,16 @@ async function resolveSessionUser(
   const currentIp = extractClientIp(req);
   const sessionIp = String(row.session_ip ?? '');
   const sessionLastSeen = Number(row.session_last_seen ?? 0);
-  if (sessionIp !== currentIp || nowMs - sessionLastSeen > 60_000) {
+  if (sessionIp !== currentIp || sessionLastSeen === 0 || nowMs - sessionLastSeen > 15_000) {
     const ua = extractUserAgent(req);
-    void client
-      .execute({
+    try {
+      await client.execute({
         sql: `UPDATE "__padron_app_sessions" SET ip_address = ?, user_agent = ?, last_seen_at = ? WHERE token_hash = ?`,
         args: [currentIp, ua, nowMs, tokenHash],
-      })
-      .catch(() => undefined);
+      });
+    } catch {
+      // Non-critical session heartbeat failure
+    }
   }
 
   return { user, tokenHash };
@@ -2048,6 +2075,10 @@ export function createApiApp() {
       const ipActivity = Array.from(ipMerged.values())
         .sort((a, b) => b.queries + b.activeSessions * 10 - (a.queries + a.activeSessions * 10))
         .slice(0, 15);
+
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
 
       return res.json({
         days,

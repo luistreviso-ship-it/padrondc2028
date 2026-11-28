@@ -126,6 +126,8 @@ export interface SiteSettings {
   searchPlaceholder: string;
   footerProgramInfo: string;
   footerDeveloperInfo: string;
+  contactEmail: string;
+  contactWhatsapp: string;
   bannerImageUrl: string;
   faviconImageUrl: string;
   coverBgColor: string;

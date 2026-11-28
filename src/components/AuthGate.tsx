@@ -1,15 +1,12 @@
-import { AlertCircle, KeyRound, Lock, ShieldCheck, UserPlus } from 'lucide-react';
+import { AlertCircle, KeyRound, Lock, Mail, MessageCircle, ShieldCheck, UserPlus } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
-import type { AppUser, SiteSettings, ThemePreference } from '../types/padron';
+import type { AppUser, SiteSettings } from '../types/padron';
 import type { AdaptedSiteColors } from '../utils/themeColors';
-import { ThemeSwitcher } from './ThemeSwitcher';
 
 interface AuthGateProps {
   needsSetup: boolean;
   settings: SiteSettings;
   adaptedColors: AdaptedSiteColors;
-  themePreference: ThemePreference;
-  onThemeChange: (next: ThemePreference) => void;
   onAuthenticated: (token: string, user: AppUser, settings: SiteSettings) => void;
 }
 
@@ -17,8 +14,6 @@ export function AuthGate({
   needsSetup,
   settings,
   adaptedColors,
-  themePreference,
-  onThemeChange,
   onAuthenticated,
 }: AuthGateProps) {
   const [username, setUsername] = useState('');
@@ -108,19 +103,16 @@ export function AuthGate({
             }}
           />
           <div className="relative z-10">
-            <div className="flex items-start justify-between gap-2">
-              <div
-                className="text-xs font-semibold tracking-wide"
-                style={{
-                  color:
-                    adaptedColors.coverAccentColor === adaptedColors.coverBgColor
-                      ? adaptedColors.coverTextColor
-                      : '#FCA5A5',
-                }}
-              >
-                {settings.organizationLabel}
-              </div>
-              <ThemeSwitcher preference={themePreference} onChange={onThemeChange} />
+            <div
+              className="text-xs font-semibold tracking-wide"
+              style={{
+                color:
+                  adaptedColors.coverAccentColor === adaptedColors.coverBgColor
+                    ? adaptedColors.coverTextColor
+                    : '#FCA5A5',
+              }}
+            >
+              {settings.organizationLabel}
             </div>
             <h1 className="mt-2 text-xl font-bold tracking-tight" style={{ textWrap: 'balance' }}>
               {settings.mainTitle}
@@ -253,6 +245,58 @@ export function AuthGate({
               </>
             )}
           </button>
+
+          {!needsSetup && (() => {
+            const email = settings.contactEmail?.trim() || '';
+            const rawWhatsapp = settings.contactWhatsapp?.trim() || '';
+            const whatsappDigits = rawWhatsapp.replace(/\D/g, '');
+            const accessMsg = encodeURIComponent(
+              `Hola, solicito acceso al sistema ${settings.mainTitle}.`
+            );
+            const mailtoHref = email
+              ? `mailto:${email}?subject=${encodeURIComponent(`Solicitud de acceso - ${settings.mainTitle}`)}&body=${accessMsg}`
+              : 'mailto:?subject=Solicitud%20de%20acceso';
+            const whatsappHref = whatsappDigits
+              ? `https://wa.me/${whatsappDigits}?text=${accessMsg}`
+              : `https://wa.me/?text=${accessMsg}`;
+
+            return (
+              <div className="border-t border-neutral-200 dark:border-neutral-800 pt-4 space-y-2.5">
+                <div className="text-center">
+                  <div className="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                    Contacto de acceso
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                    ¿Solicitas usuario o permisos? Comunícate directamente:
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <a
+                    href={mailtoHref}
+                    className="flex items-center justify-center gap-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-900/90 px-3 py-2 text-xs font-medium text-neutral-900 dark:text-neutral-100 transition-colors hover:bg-neutral-200 dark:hover:bg-neutral-800"
+                  >
+                    <Mail className="h-3.5 w-3.5 text-red-500 shrink-0" />
+                    <span className="truncate">
+                      {email ? email : 'Correo electrónico'}
+                    </span>
+                  </a>
+
+                  <a
+                    href={whatsappHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-center gap-2 rounded-lg border border-emerald-700/60 bg-emerald-950/50 px-3 py-2 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-900/60"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">
+                      {rawWhatsapp ? `WhatsApp · ${rawWhatsapp}` : 'WhatsApp'}
+                    </span>
+                  </a>
+                </div>
+              </div>
+            );
+          })()}
         </form>
 
         <footer

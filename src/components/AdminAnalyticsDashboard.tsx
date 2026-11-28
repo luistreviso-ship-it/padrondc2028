@@ -51,39 +51,62 @@ export function AdminAnalyticsDashboard({
   const [days, setDays] = useState<7 | 14 | 30>(14);
   const [data, setData] = useState<AdminAnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
 
-  const fetchAnalytics = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/admin/analytics?days=${days}`, {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setError(json.error || 'No se pudieron cargar las métricas de consultas e IPs.');
-        return;
+  const fetchAnalytics = useCallback(
+    async (silent = false) => {
+      if (silent) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
       }
-      setData(json as AdminAnalyticsResponse);
-    } catch {
-      setError('Error de red al consultar el tablero de métricas.');
-    } finally {
-      setLoading(false);
-    }
-  }, [authToken, days]);
+      setError(null);
+      try {
+        const res = await fetch(`/api/admin/analytics?days=${days}&_t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Cache-Control': 'no-cache',
+          },
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          setError(json.error || 'No se pudieron cargar las métricas de consultas e IPs.');
+          return;
+        }
+        setData(json as AdminAnalyticsResponse);
+        setLastUpdatedAt(
+          new Intl.DateTimeFormat('es-PY', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          }).format(new Date())
+        );
+      } catch {
+        setError('Error de red al consultar el tablero de métricas.');
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [authToken, days]
+  );
 
   useEffect(() => {
-    void fetchAnalytics();
+    void fetchAnalytics(false);
+    const intervalId = window.setInterval(() => {
+      void fetchAnalytics(true);
+    }, 15_000);
+    return () => window.clearInterval(intervalId);
   }, [fetchAnalytics]);
 
-  const isDark =
-    typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
-  const gridStroke = isDark ? '#27272A' : '#E5E7EB';
-  const axisTickColor = isDark ? '#A1A1AA' : '#52525B';
-  const tooltipBg = isDark ? '#18181B' : '#FFFFFF';
-  const tooltipBorder = isDark ? '#3F3F46' : '#E4E4E7';
-  const tooltipText = isDark ? '#FAFAFA' : '#09090B';
+  const gridStroke = '#27272A';
+  const axisTickColor = '#A1A1AA';
+  const tooltipBg = '#18181B';
+  const tooltipBorder = '#3F3F46';
+  const tooltipText = '#FAFAFA';
 
   return (
     <div className="space-y-5">
@@ -101,7 +124,7 @@ export function AdminAnalyticsDashboard({
               Actividad de Consultas y Conexiones por IP
             </h2>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              Seguimiento en tiempo real de búsquedas por fecha e IPs con sesión activa o consultas registradas.
+              Seguimiento en tiempo real (actualización automática cada 15s){lastUpdatedAt ? ` · Última lectura ${lastUpdatedAt}` : ''}.
             </p>
           </div>
 
@@ -125,11 +148,11 @@ export function AdminAnalyticsDashboard({
 
             <button
               type="button"
-              disabled={loading}
-              onClick={() => void fetchAnalytics()}
+              disabled={loading || refreshing}
+              onClick={() => void fetchAnalytics(false)}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
               Actualizar
             </button>
           </div>

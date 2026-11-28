@@ -159,6 +159,8 @@ const DEFAULT_TITLES_RESET = {
   searchPlaceholder: 'Ingresa número de N_CEDULA (ej. 1234567)',
   footerProgramInfo: 'Padrón General 2026 · Sistema de Consulta Electoral',
   footerDeveloperInfo: 'Desarrollado por Luis Treviso',
+  contactEmail: 'luistreviso@gmail.com',
+  contactWhatsapp: '',
   bannerImageUrl: '/assets/images/senator_campaign_banner_1795825955697.jpg',
   faviconImageUrl: '/assets/images/padron_anr_favicon_1795825954614.jpg',
 };
@@ -1124,6 +1126,36 @@ export function AdminView({
                   onChange={(e) =>
                     setDraftSettings((s) => ({ ...s, footerDeveloperInfo: e.target.value }))
                   }
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                  Contacto de acceso: Correo electrónico
+                </label>
+                <input
+                  type="email"
+                  value={draftSettings.contactEmail}
+                  onChange={(e) =>
+                    setDraftSettings((s) => ({ ...s, contactEmail: e.target.value }))
+                  }
+                  placeholder="correo@ejemplo.com"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                  Contacto de acceso: Número de WhatsApp
+                </label>
+                <input
+                  type="tel"
+                  value={draftSettings.contactWhatsapp}
+                  onChange={(e) =>
+                    setDraftSettings((s) => ({ ...s, contactWhatsapp: e.target.value }))
+                  }
+                  placeholder="ej. +595 981 123456"
                   className="mt-1.5 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                 />
               </div>

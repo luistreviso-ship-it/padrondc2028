@@ -17,7 +17,6 @@ import { ConnectionNotice } from './components/ConnectionNotice';
 import { ExplorerView } from './components/ExplorerView';
 import { LookupView } from './components/LookupView';
 import { SchemaView } from './components/SchemaView';
-import { ThemeSwitcher } from './components/ThemeSwitcher';
 import type {
   ActiveTab,
   AppUser,
@@ -25,7 +24,6 @@ import type {
   PadronStatus,
   ResolvedTheme,
   SiteSettings,
-  ThemePreference,
 } from './types/padron';
 import { adaptSettingsForTheme } from './utils/themeColors';
 
@@ -42,6 +40,8 @@ const DEFAULT_SETTINGS: SiteSettings = {
   searchPlaceholder: 'Ingresa número de N_CEDULA (ej. 1234567)',
   footerProgramInfo: 'Padrón General 2026 · Sistema de Consulta Electoral',
   footerDeveloperInfo: 'Desarrollado por Luis Treviso',
+  contactEmail: 'luistreviso@gmail.com',
+  contactWhatsapp: '',
   bannerImageUrl: '/assets/images/senator_campaign_banner_1795825955697.jpg',
   faviconImageUrl: '/assets/images/padron_anr_favicon_1795825954614.jpg',
   coverBgColor: '#0A0A0A',
@@ -63,20 +63,6 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   admin: 'Administración',
 };
 
-const THEME_STORAGE_KEY = 'padron_theme_mode';
-
-function readStoredThemePreference(): ThemePreference {
-  try {
-    const raw = localStorage.getItem(THEME_STORAGE_KEY);
-    if (raw === 'light' || raw === 'dark' || raw === 'system') {
-      return raw;
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  return 'system';
-}
-
 export default function App() {
   const [authToken, setAuthToken] = useState<string>('');
   const [authUser, setAuthUser] = useState<AppUser | null>(null);
@@ -85,44 +71,19 @@ export default function App() {
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
 
-  const [themePreference, setThemePreference] = useState<ThemePreference>(readStoredThemePreference);
-  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(prefers-color-scheme: dark)').matches
-      : false
-  );
-
   const [activeTab, setActiveTab] = useState<ActiveTab>('lookup');
   const [status, setStatus] = useState<PadronStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [activeTable, setActiveTable] = useState<string>('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    setSystemPrefersDark(mq.matches);
-    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  const resolvedTheme: ResolvedTheme =
-    themePreference === 'system' ? (systemPrefersDark ? 'dark' : 'light') : themePreference;
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, themePreference);
-    } catch {
-      // Ignore storage errors
-    }
-  }, [themePreference]);
+  const resolvedTheme: ResolvedTheme = 'dark';
 
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.toggle('dark', resolvedTheme === 'dark');
-    root.style.colorScheme = resolvedTheme;
-  }, [resolvedTheme]);
+    root.classList.add('dark');
+    root.style.colorScheme = 'dark';
+  }, []);
 
   const adaptedColors = useMemo(
     () => adaptSettingsForTheme(settings, resolvedTheme),
@@ -400,8 +361,6 @@ export default function App() {
         needsSetup={needsSetup}
         settings={settings}
         adaptedColors={adaptedColors}
-        themePreference={themePreference}
-        onThemeChange={setThemePreference}
         onAuthenticated={handleAuthenticated}
       />
     );
@@ -614,8 +573,6 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <ThemeSwitcher preference={themePreference} onChange={setThemePreference} />
-
             {isConnectedWithTable && canExport && (
               <button
                 type="button"
