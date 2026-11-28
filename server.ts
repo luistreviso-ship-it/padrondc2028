@@ -1382,6 +1382,8 @@ export function createApiApp() {
       const candidates = [
         path.resolve(__dirname, 'public', cleanRel),
         path.resolve(__dirname, 'dist', cleanRel),
+        path.resolve(process.cwd(), 'public', cleanRel),
+        path.resolve(process.cwd(), 'dist', cleanRel),
       ];
       for (const candidate of candidates) {
         try {
@@ -1408,7 +1410,9 @@ export function createApiApp() {
 
     try {
       const config = getTursoConfig();
-      const settings = config ? await getStoredSiteSettings(getTursoClient()) : DEFAULT_SITE_SETTINGS;
+      const settings = config
+        ? await getStoredSiteSettings(getTursoClient(), Boolean(process.env.VERCEL))
+        : DEFAULT_SITE_SETTINGS;
       const source = settings.faviconImageUrl || DEFAULT_SITE_SETTINGS.faviconImageUrl;
 
       const dataUriMatch = source.match(
@@ -2617,6 +2621,27 @@ export function createApiApp() {
     }
   });
 
+  if (process.env.VERCEL) {
+    app.get('*', async (req: Request, res: Response, next: NextFunction) => {
+      if (req.path.startsWith('/api/')) return next();
+      const candidates = [
+        path.resolve(__dirname, 'dist', 'index.html'),
+        path.resolve(process.cwd(), 'dist', 'index.html'),
+      ];
+      for (const htmlPath of candidates) {
+        try {
+          const template = await fs.readFile(htmlPath, 'utf-8');
+          const finalHtml = await injectDynamicHeadTags(template, req);
+          res.setHeader('Cache-Control', 'no-store, must-revalidate');
+          return res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(finalHtml);
+        } catch {
+          // Try next candidate
+        }
+      }
+      return next();
+    });
+  }
+
   return app;
 }
 
@@ -2631,7 +2656,9 @@ function escapeHtmlAttr(value: string): string {
 async function injectDynamicHeadTags(html: string, req: Request): Promise<string> {
   try {
     const config = getTursoConfig();
-    const settings = config ? await getStoredSiteSettings(getTursoClient()) : DEFAULT_SITE_SETTINGS;
+    const settings = config
+      ? await getStoredSiteSettings(getTursoClient(), Boolean(process.env.VERCEL))
+      : DEFAULT_SITE_SETTINGS;
     const versionHash = crypto
       .createHash('sha1')
       .update(
