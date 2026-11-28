@@ -151,3 +151,46 @@ export type ActiveTab = 'lookup' | 'explorer' | 'batch' | 'schema' | 'admin';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
+
+export interface AnalyticsSummary {
+  totalQueries: number;
+  todayQueries: number;
+  activeConnectionsCount: number;
+  uniqueIpsCount: number;
+}
+
+export interface QueriesByDatePoint {
+  date: string;
+  label: string;
+  total: number;
+  lookup: number;
+  explorer: number;
+  batch: number;
+}
+
+export interface IpActivityPoint {
+  ip: string;
+  queries: number;
+  activeSessions: number;
+  lastSeenAt: string;
+  users: string[];
+}
+
+export interface ActiveIpSession {
+  ip: string;
+  username: string;
+  fullName: string;
+  role: UserRole;
+  lastSeenAt: string;
+  createdAt: string;
+  userAgent: string;
+}
+
+export interface AdminAnalyticsResponse {
+  days: number;
+  summary: AnalyticsSummary;
+  queriesByDate: QueriesByDatePoint[];
+  ipActivity: IpActivityPoint[];
+  activeSessions: ActiveIpSession[];
+}
+

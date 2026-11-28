@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  BarChart3,
   Check,
   Image as ImageIcon,
   Palette,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { AdminAnalyticsDashboard } from './AdminAnalyticsDashboard';
 import type {
   AppUser,
   ColumnInfo,
@@ -157,9 +159,24 @@ const DEFAULT_TITLES_RESET = {
   searchPlaceholder: 'Ingresa número de N_CEDULA (ej. 1234567)',
   footerProgramInfo: 'Padrón General 2026 · Sistema de Consulta Electoral',
   footerDeveloperInfo: 'Desarrollado por Luis Treviso',
-  bannerImageUrl: '/src/assets/images/senator_campaign_banner_1795825955697.jpg',
-  faviconImageUrl: '/src/assets/images/padron_anr_favicon_1795825954614.jpg',
+  bannerImageUrl: '/assets/images/senator_campaign_banner_1795825955697.jpg',
+  faviconImageUrl: '/assets/images/padron_anr_favicon_1795825954614.jpg',
 };
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('No se pudo leer el archivo.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
+    reader.readAsDataURL(file);
+  });
+}
 
 async function resizeUploadedImage(
   file: File,
@@ -168,7 +185,9 @@ async function resizeUploadedImage(
   outputType: 'image/jpeg' | 'image/png',
   quality = 0.86
 ): Promise<string> {
-  if (!/^image\/(png|jpeg|jpg|webp|x-icon|vnd\.microsoft\.icon)$/i.test(file.type)) {
+  const isAllowedMime = /^image\/(png|jpeg|jpg|webp|x-icon|vnd\.microsoft\.icon)$/i.test(file.type);
+  const isAllowedExt = /\.(png|jpe?g|webp|ico)$/i.test(file.name);
+  if (!isAllowedMime && !isAllowedExt) {
     throw new Error('Formato no permitido. Usa una imagen PNG, JPG, WEBP o ICO.');
   }
   const objectUrl = URL.createObjectURL(file);
@@ -193,6 +212,11 @@ async function resizeUploadedImage(
     }
     ctx.drawImage(img, 0, 0, targetW, targetH);
     return canvas.toDataURL(outputType, quality);
+  } catch (err) {
+    if (/\.ico$/i.test(file.name) && file.size <= 256 * 1024) {
+      return readFileAsDataUrl(file);
+    }
+    throw err;
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -209,9 +233,7 @@ export function AdminView({
   const canManageUsers = currentUser.role === 'admin' || currentUser.permissions.canManageUsers;
   const canCustomizeSite = currentUser.role === 'admin' || currentUser.permissions.canCustomizeSite;
 
-  const [subTab, setSubTab] = useState<'users' | 'appearance'>(
-    canManageUsers ? 'users' : 'appearance'
-  );
+  const [subTab, setSubTab] = useState<'analytics' | 'users' | 'appearance'>('analytics');
 
   // User management state
   const [users, setUsers] = useState<AppUser[]>([]);
@@ -418,8 +440,7 @@ export function AdminView({
     return [...base, ...extra];
   }, [columns]);
 
-  const handleSaveSettings = async (e: FormEvent) => {
-    e.preventDefault();
+  const persistSettings = async (nextSettings: SiteSettings, noticeText: string) => {
     setSavingSettings(true);
     setSettingsError(null);
     setSettingsNotice(null);
@@ -430,7 +451,7 @@ export function AdminView({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({ settings: draftSettings }),
+        body: JSON.stringify({ settings: nextSettings }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -438,12 +459,17 @@ export function AdminView({
         return;
       }
       onSettingsSaved(json.settings);
-      setSettingsNotice('Personalización guardada y aplicada en todo el sistema.');
+      setSettingsNotice(noticeText);
     } catch {
       setSettingsError('Error de red al guardar la personalización.');
     } finally {
       setSavingSettings(false);
     }
+  };
+
+  const handleSaveSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    await persistSettings(draftSettings, 'Personalización guardada y aplicada en todo el sistema.');
   };
 
   const handleResetDefaults = () => {
@@ -462,8 +488,9 @@ export function AdminView({
     setSettingsError(null);
     try {
       const dataUrl = await resizeUploadedImage(file, 1280, 460, 'image/jpeg', 0.86);
-      setDraftSettings((s) => ({ ...s, bannerImageUrl: dataUrl }));
-      setSettingsNotice('Banner cargado en el borrador. Haz clic en "Guardar cambios" para aplicarlo.');
+      const next = { ...draftSettings, bannerImageUrl: dataUrl };
+      setDraftSettings(next);
+      await persistSettings(next, 'Banner actualizado y aplicado en todo el sistema.');
     } catch (err) {
       setSettingsError(err instanceof Error ? err.message : 'No se pudo cargar el banner.');
     }
@@ -476,11 +503,25 @@ export function AdminView({
     setSettingsError(null);
     try {
       const dataUrl = await resizeUploadedImage(file, 256, 256, 'image/png', 0.92);
-      setDraftSettings((s) => ({ ...s, faviconImageUrl: dataUrl }));
-      setSettingsNotice('Favicon cargado en el borrador. Haz clic en "Guardar cambios" para aplicarlo.');
+      const next = { ...draftSettings, faviconImageUrl: dataUrl };
+      setDraftSettings(next);
+      await persistSettings(next, 'Favicon actualizado y aplicado en la pestaña del navegador.');
     } catch (err) {
       setSettingsError(err instanceof Error ? err.message : 'No se pudo cargar el favicon.');
     }
+  };
+
+  const handleSaveFaviconNow = async () => {
+    const trimmed = draftSettings.faviconImageUrl.trim() || DEFAULT_TITLES_RESET.faviconImageUrl;
+    const next = { ...draftSettings, faviconImageUrl: trimmed };
+    setDraftSettings(next);
+    await persistSettings(next, 'Favicon guardado y aplicado en la pestaña del navegador.');
+  };
+
+  const handleRestoreFaviconNow = async () => {
+    const next = { ...draftSettings, faviconImageUrl: DEFAULT_TITLES_RESET.faviconImageUrl };
+    setDraftSettings(next);
+    await persistSettings(next, 'Favicon original restaurado y aplicado.');
   };
 
   return (
@@ -508,7 +549,19 @@ export function AdminView({
               </p>
             </div>
 
-            <div className="inline-flex rounded-lg border border-white/15 bg-black/25 p-1 shrink-0">
+            <div className="inline-flex flex-wrap rounded-lg border border-white/15 bg-black/25 p-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSubTab('analytics')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  subTab === 'analytics'
+                    ? 'bg-white text-neutral-950'
+                    : 'text-white/80 hover:text-white'
+                }`}
+              >
+                <BarChart3 className="h-3.5 w-3.5" />
+                Tablero y IPs
+              </button>
               {canManageUsers && (
                 <button
                   type="button"
@@ -541,6 +594,10 @@ export function AdminView({
           </div>
         </div>
       </section>
+
+      {subTab === 'analytics' && (
+        <AdminAnalyticsDashboard authToken={authToken} adaptedColors={adaptedColors} />
+      )}
 
       {subTab === 'users' && canManageUsers && (
         <div className="space-y-5">
@@ -1170,16 +1227,27 @@ export function AdminView({
                   </span>
                   <button
                     type="button"
-                    onClick={() =>
-                      setDraftSettings((s) => ({
-                        ...s,
-                        faviconImageUrl: DEFAULT_TITLES_RESET.faviconImageUrl,
-                      }))
-                    }
-                    className="text-xs font-medium text-neutral-600 underline underline-offset-4 hover:text-neutral-950 dark:text-neutral-400 dark:hover:text-neutral-100"
+                    disabled={savingSettings}
+                    onClick={() => void handleRestoreFaviconNow()}
+                    className="text-xs font-medium text-neutral-600 underline underline-offset-4 hover:text-neutral-950 disabled:opacity-50 dark:text-neutral-400 dark:hover:text-neutral-100"
                   >
                     Restaurar original
                   </button>
+                </div>
+
+                {/* Browser tab live preview */}
+                <div className="rounded-md border border-neutral-200 bg-neutral-100 px-2.5 pt-2 dark:border-neutral-800 dark:bg-neutral-950">
+                  <div className="inline-flex max-w-full items-center gap-2 rounded-t-md border border-b-0 border-neutral-200 bg-white px-3 py-1.5 text-xs text-neutral-800 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-200">
+                    <img
+                      src={draftSettings.faviconImageUrl}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="h-4 w-4 rounded-xs object-cover shrink-0"
+                    />
+                    <span className="truncate max-w-[200px] font-medium">
+                      {draftSettings.mainTitle}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-4">
@@ -1192,13 +1260,13 @@ export function AdminView({
                     />
                   </div>
                   <div className="space-y-2 text-xs text-neutral-600 dark:text-neutral-400">
-                    <p>Se aplica en la pestaña del navegador y en la barra lateral.</p>
+                    <p>Se aplica al instante en la pestaña del navegador y en la barra lateral.</p>
                     <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800">
                       <Upload className="h-3.5 w-3.5" />
                       Subir imagen de favicon
                       <input
                         type="file"
-                        accept="image/png,image/jpeg,image/webp,image/x-icon"
+                        accept="image/png,image/jpeg,image/webp,image/x-icon,.ico"
                         onChange={(e) => void handleFaviconUpload(e)}
                         className="sr-only"
                       />
@@ -1210,23 +1278,38 @@ export function AdminView({
                   <label className="block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                     O URL de imagen del favicon
                   </label>
-                  <input
-                    type="text"
-                    value={
-                      draftSettings.faviconImageUrl.startsWith('data:')
-                        ? ''
-                        : draftSettings.faviconImageUrl
-                    }
-                    placeholder={
-                      draftSettings.faviconImageUrl.startsWith('data:')
-                        ? 'Favicon personalizado cargado desde archivo'
-                        : 'https://...'
-                    }
-                    onChange={(e) =>
-                      setDraftSettings((s) => ({ ...s, faviconImageUrl: e.target.value }))
-                    }
-                    className="mt-1 h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 font-mono text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-                  />
+                  <div className="mt-1 flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={
+                        draftSettings.faviconImageUrl.startsWith('data:')
+                          ? ''
+                          : draftSettings.faviconImageUrl
+                      }
+                      placeholder={
+                        draftSettings.faviconImageUrl.startsWith('data:')
+                          ? 'Favicon personalizado cargado desde archivo'
+                          : 'https://...'
+                      }
+                      onChange={(e) =>
+                        setDraftSettings((s) => ({ ...s, faviconImageUrl: e.target.value }))
+                      }
+                      className="h-9 flex-1 rounded-md border border-neutral-300 bg-white px-2.5 font-mono text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingSettings}
+                      onClick={() => void handleSaveFaviconNow()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-opacity hover:opacity-95 disabled:opacity-50 whitespace-nowrap shrink-0"
+                      style={{
+                        backgroundColor: adaptedColors.primaryButtonColor,
+                        color: adaptedColors.primaryButtonTextColor,
+                      }}
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      Aplicar favicon
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

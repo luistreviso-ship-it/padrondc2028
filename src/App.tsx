@@ -42,8 +42,8 @@ const DEFAULT_SETTINGS: SiteSettings = {
   searchPlaceholder: 'Ingresa número de N_CEDULA (ej. 1234567)',
   footerProgramInfo: 'Padrón General 2026 · Sistema de Consulta Electoral',
   footerDeveloperInfo: 'Desarrollado por Luis Treviso',
-  bannerImageUrl: '/src/assets/images/senator_campaign_banner_1795825955697.jpg',
-  faviconImageUrl: '/src/assets/images/padron_anr_favicon_1795825954614.jpg',
+  bannerImageUrl: '/assets/images/senator_campaign_banner_1795825955697.jpg',
+  faviconImageUrl: '/assets/images/padron_anr_favicon_1795825954614.jpg',
   coverBgColor: '#0A0A0A',
   coverTextColor: '#FFFFFF',
   coverAccentColor: '#B91C1C',
@@ -134,21 +134,51 @@ export default function App() {
   }, [settings.mainTitle]);
 
   useEffect(() => {
-    const iconHref =
-      settings.faviconImageUrl || '/src/assets/images/padron_anr_favicon_1795825954614.jpg';
-    const links = document.querySelectorAll<HTMLLinkElement>(
-      'link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]'
-    );
-    if (links.length > 0) {
-      links.forEach((link) => {
-        link.href = iconHref;
-      });
+    const rawHref =
+      settings.faviconImageUrl || '/assets/images/padron_anr_favicon_1795825954614.jpg';
+    const normalizedHref = rawHref.startsWith('/src/assets/')
+      ? rawHref.replace(/^\/src\/assets\//, '/assets/')
+      : rawHref;
+
+    let finalHref = normalizedHref;
+    let iconType = '';
+    const dataMimeMatch = normalizedHref.match(/^data:(image\/[a-z0-9.+-]+);base64,/i);
+    if (dataMimeMatch) {
+      iconType = dataMimeMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataMimeMatch[1].toLowerCase();
     } else {
-      const link = document.createElement('link');
-      link.rel = 'icon';
-      link.href = iconHref;
-      document.head.appendChild(link);
+      const lower = normalizedHref.toLowerCase();
+      if (lower.includes('.png')) iconType = 'image/png';
+      else if (lower.includes('.webp')) iconType = 'image/webp';
+      else if (lower.includes('.ico')) iconType = 'image/x-icon';
+      else if (lower.includes('.jpg') || lower.includes('.jpeg')) iconType = 'image/jpeg';
+
+      // Bust browser icon cache on non-data URLs so changes show immediately in tabs
+      if (/^(https?:\/\/|\/)/i.test(normalizedHref)) {
+        const sep = normalizedHref.includes('?') ? '&' : '?';
+        finalHref = `${normalizedHref}${sep}v=${encodeURIComponent(normalizedHref.slice(-24))}_${Date.now()}`;
+      }
     }
+
+    document
+      .querySelectorAll<HTMLLinkElement>(
+        'link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]'
+      )
+      .forEach((el) => el.remove());
+
+    const rels: ('icon' | 'shortcut icon' | 'apple-touch-icon')[] = [
+      'icon',
+      'shortcut icon',
+      'apple-touch-icon',
+    ];
+    rels.forEach((rel) => {
+      const link = document.createElement('link');
+      link.rel = rel;
+      if (iconType && rel !== 'apple-touch-icon') {
+        link.type = iconType;
+      }
+      link.href = finalHref;
+      document.head.appendChild(link);
+    });
   }, [settings.faviconImageUrl]);
 
   const loadAuthState = useCallback(async (tokenOverride?: string) => {
@@ -397,8 +427,10 @@ export default function App() {
         >
           <img
             src={
-              settings.faviconImageUrl ||
-              '/src/assets/images/padron_anr_favicon_1795825954614.jpg'
+              (settings.faviconImageUrl || '/assets/images/padron_anr_favicon_1795825954614.jpg').replace(
+                /^\/src\/assets\//,
+                '/assets/'
+              )
             }
             alt="Escudo ANR"
             referrerPolicy="no-referrer"
@@ -475,8 +507,10 @@ export default function App() {
               <div className="flex min-w-0 items-center gap-2">
                 <img
                   src={
-                    settings.faviconImageUrl ||
-                    '/src/assets/images/padron_anr_favicon_1795825954614.jpg'
+                    (
+                      settings.faviconImageUrl ||
+                      '/assets/images/padron_anr_favicon_1795825954614.jpg'
+                    ).replace(/^\/src\/assets\//, '/assets/')
                   }
                   alt="Escudo ANR"
                   referrerPolicy="no-referrer"

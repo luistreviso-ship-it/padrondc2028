@@ -187,8 +187,8 @@ const DEFAULT_SITE_SETTINGS: SiteSettings = {
   searchPlaceholder: 'Ingresa número de N_CEDULA (ej. 1234567)',
   footerProgramInfo: 'Padrón General 2026 · Sistema de Consulta Electoral',
   footerDeveloperInfo: 'Desarrollado por Luis Treviso',
-  bannerImageUrl: '/src/assets/images/senator_campaign_banner_1795825955697.jpg',
-  faviconImageUrl: '/src/assets/images/padron_anr_favicon_1795825954614.jpg',
+  bannerImageUrl: '/assets/images/senator_campaign_banner_1795825955697.jpg',
+  faviconImageUrl: '/assets/images/padron_anr_favicon_1795825954614.jpg',
   coverBgColor: '#0A0A0A',
   coverTextColor: '#FFFFFF',
   coverAccentColor: '#B91C1C',
@@ -283,9 +283,9 @@ function sanitizeImageSource(val: unknown, fallback: string): string {
   if (!trimmed || trimmed.length > 2_000_000) return fallback;
   if (trimmed.includes('..')) return fallback;
 
-  // Safe local project image asset
+  // Safe local project image asset (rewrite legacy /src/assets/ paths to public /assets/)
   if (/^\/(?:src\/)?assets\/[A-Za-z0-9_./-]+\.(?:png|jpe?g|webp|ico)$/i.test(trimmed)) {
-    return trimmed;
+    return trimmed.startsWith('/src/assets/') ? trimmed.replace(/^\/src\/assets\//, '/assets/') : trimmed;
   }
 
   // Safe raster base64 data URI (explicitly exclude SVG to prevent script injection)
@@ -378,6 +378,87 @@ function hashSessionToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+function extractClientIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  const rawForwarded = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  const firstForwarded = typeof rawForwarded === 'string' ? rawForwarded.split(',')[0]?.trim() : '';
+  const realIpHeader = req.headers['x-real-ip'];
+  const cfIpHeader = req.headers['cf-connecting-ip'];
+  const rawIp =
+    firstForwarded ||
+    (typeof cfIpHeader === 'string' ? cfIpHeader.trim() : '') ||
+    (typeof realIpHeader === 'string' ? realIpHeader.trim() : '') ||
+    req.ip ||
+    req.socket?.remoteAddress ||
+    '';
+
+  let clean = rawIp.trim();
+  if (clean.startsWith('::ffff:')) {
+    clean = clean.slice(7);
+  }
+  if (clean === '::1') {
+    clean = '127.0.0.1';
+  }
+  clean = clean.replace(/[\r\n\t\x00-\x1f]/g, '').slice(0, 64);
+  return clean || 'desconocida';
+}
+
+function extractUserAgent(req: Request): string {
+  const ua = req.headers['user-agent'];
+  if (typeof ua !== 'string') return '';
+  return ua.replace(/[\r\n\t\x00-\x1f]/g, ' ').trim().slice(0, 200);
+}
+
+function getParaguayDateString(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Asuncion',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function formatDateShortEsPy(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}`;
+}
+
+async function recordQueryLog(
+  client: Client,
+  req: Request,
+  user: AppUserRecord | undefined,
+  queryType: 'lookup' | 'explorer' | 'batch' | 'export',
+  queryTarget: string,
+  resultCount: number
+): Promise<void> {
+  try {
+    await ensureAppTables(client);
+    const now = new Date();
+    const id = crypto.randomUUID();
+    const ip = extractClientIp(req);
+    const userAgent = extractUserAgent(req);
+    const queryDate = getParaguayDateString(now);
+    await client.execute({
+      sql: `INSERT INTO "__padron_query_logs" (id, user_id, username, query_type, query_target, result_count, ip_address, user_agent, created_at, query_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        id,
+        user?.id ?? '',
+        user?.username ?? 'anon',
+        queryType,
+        queryTarget.slice(0, 120),
+        Math.max(0, Math.trunc(resultCount)),
+        ip,
+        userAgent,
+        now.toISOString(),
+        queryDate,
+      ],
+    });
+  } catch (err) {
+    console.warn('[Analytics Log Warning]', err instanceof Error ? err.message : err);
+  }
+}
+
 async function ensureAppTables(client: Client): Promise<void> {
   if (appTablesInitPromise && appTablesInitKey === cachedConfigKey) {
     return appTablesInitPromise;
@@ -402,9 +483,38 @@ async function ensureAppTables(client: Client): Promise<void> {
         token_hash TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
         expires_at INTEGER NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        ip_address TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        last_seen_at INTEGER NOT NULL DEFAULT 0
       )
     `);
+    try {
+      const sessionColsRes = await client.execute(`PRAGMA table_info("__padron_app_sessions")`);
+      const existingCols = new Set(
+        sessionColsRes.rows.map((r) => String(r.name ?? '').toLowerCase())
+      );
+      if (!existingCols.has('ip_address')) {
+        await client.execute(
+          `ALTER TABLE "__padron_app_sessions" ADD COLUMN ip_address TEXT NOT NULL DEFAULT ''`
+        );
+      }
+      if (!existingCols.has('user_agent')) {
+        await client.execute(
+          `ALTER TABLE "__padron_app_sessions" ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''`
+        );
+      }
+      if (!existingCols.has('last_seen_at')) {
+        await client.execute(
+          `ALTER TABLE "__padron_app_sessions" ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0`
+        );
+      }
+    } catch (migrateErr) {
+      console.warn(
+        '[Session Table Migration Warning]',
+        migrateErr instanceof Error ? migrateErr.message : migrateErr
+      );
+    }
     await client.execute(`
       CREATE TABLE IF NOT EXISTS "__padron_app_settings" (
         key TEXT PRIMARY KEY,
@@ -412,6 +522,26 @@ async function ensureAppTables(client: Client): Promise<void> {
         updated_at TEXT NOT NULL
       )
     `);
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS "__padron_query_logs" (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        query_type TEXT NOT NULL,
+        query_target TEXT NOT NULL DEFAULT '',
+        result_count INTEGER NOT NULL DEFAULT 0,
+        ip_address TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        query_date TEXT NOT NULL
+      )
+    `);
+    await client.execute(
+      `CREATE INDEX IF NOT EXISTS "idx_padron_query_logs_date" ON "__padron_query_logs" (query_date)`
+    );
+    await client.execute(
+      `CREATE INDEX IF NOT EXISTS "idx_padron_query_logs_ip" ON "__padron_query_logs" (ip_address)`
+    );
   })();
   try {
     await appTablesInitPromise;
@@ -483,13 +613,29 @@ async function resolveSessionUser(
 
   await ensureAppTables(client);
   const tokenHash = hashSessionToken(token);
+  const nowMs = Date.now();
   const res = await client.execute({
-    sql: `SELECT u.* FROM "__padron_app_sessions" s INNER JOIN "__padron_app_users" u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? LIMIT 1`,
-    args: [tokenHash, Date.now()],
+    sql: `SELECT u.*, s.ip_address AS session_ip, s.last_seen_at AS session_last_seen FROM "__padron_app_sessions" s INNER JOIN "__padron_app_users" u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? LIMIT 1`,
+    args: [tokenHash, nowMs],
   });
   if (res.rows.length === 0) return null;
-  const user = mapUserRow(res.rows[0] as Record<string, unknown>);
+  const row = res.rows[0] as Record<string, unknown>;
+  const user = mapUserRow(row);
   if (!user.active) return null;
+
+  const currentIp = extractClientIp(req);
+  const sessionIp = String(row.session_ip ?? '');
+  const sessionLastSeen = Number(row.session_last_seen ?? 0);
+  if (sessionIp !== currentIp || nowMs - sessionLastSeen > 60_000) {
+    const ua = extractUserAgent(req);
+    void client
+      .execute({
+        sql: `UPDATE "__padron_app_sessions" SET ip_address = ?, user_agent = ?, last_seen_at = ? WHERE token_hash = ?`,
+        args: [currentIp, ua, nowMs, tokenHash],
+      })
+      .catch(() => undefined);
+  }
+
   return { user, tokenHash };
 }
 
@@ -1225,6 +1371,30 @@ export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
+  app.get('/api/favicon', async (_req: Request, res: Response) => {
+    try {
+      const config = getTursoConfig();
+      const settings = config ? await getStoredSiteSettings(getTursoClient()) : DEFAULT_SITE_SETTINGS;
+      const source = settings.faviconImageUrl || DEFAULT_SITE_SETTINGS.faviconImageUrl;
+
+      const dataUriMatch = source.match(
+        /^data:(image\/(?:png|jpeg|jpg|webp|x-icon|vnd\.microsoft\.icon));base64,([A-Za-z0-9+/=]+)$/i
+      );
+      if (dataUriMatch) {
+        const mimeType = dataUriMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataUriMatch[1];
+        const buffer = Buffer.from(dataUriMatch[2], 'base64');
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Cache-Control', 'no-store, must-revalidate');
+        return res.send(buffer);
+      }
+
+      res.setHeader('Cache-Control', 'no-store, must-revalidate');
+      return res.redirect(source);
+    } catch {
+      return res.redirect(DEFAULT_SITE_SETTINGS.faviconImageUrl);
+    }
+  });
+
   app.get('/api/auth/state', async (req: Request, res: Response) => {
     const config = getTursoConfig();
     if (!config) {
@@ -1302,9 +1472,18 @@ export function createApiApp() {
       });
 
       const token = generateSessionToken();
+      const nowMs = Date.now();
       await client.execute({
-        sql: `INSERT INTO "__padron_app_sessions" (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)`,
-        args: [hashSessionToken(token), id, Date.now() + SESSION_TTL_MS, now],
+        sql: `INSERT INTO "__padron_app_sessions" (token_hash, user_id, expires_at, created_at, ip_address, user_agent, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          hashSessionToken(token),
+          id,
+          nowMs + SESSION_TTL_MS,
+          now,
+          extractClientIp(req),
+          extractUserAgent(req),
+          nowMs,
+        ],
       });
 
       const settings = await getStoredSiteSettings(client);
@@ -1367,9 +1546,18 @@ export function createApiApp() {
 
       const token = generateSessionToken();
       const now = new Date().toISOString();
+      const nowMs = Date.now();
       await client.execute({
-        sql: `INSERT INTO "__padron_app_sessions" (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)`,
-        args: [hashSessionToken(token), user.id, Date.now() + SESSION_TTL_MS, now],
+        sql: `INSERT INTO "__padron_app_sessions" (token_hash, user_id, expires_at, created_at, ip_address, user_agent, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          hashSessionToken(token),
+          user.id,
+          nowMs + SESSION_TTL_MS,
+          now,
+          extractClientIp(req),
+          extractUserAgent(req),
+          nowMs,
+        ],
       });
       const settings = await getStoredSiteSettings(client);
       return res.json({ token, user, settings });
@@ -1663,6 +1851,175 @@ export function createApiApp() {
     }
   );
 
+  app.get('/api/admin/analytics', requireAuth, async (req: Request, res: Response) => {
+    const actor = (req as AuthenticatedRequest).authUser;
+    if (
+      !actor ||
+      (actor.role !== 'admin' &&
+        !actor.permissions.canManageUsers &&
+        !actor.permissions.canCustomizeSite)
+    ) {
+      return res.status(403).json({
+        error: 'No tienes permisos para acceder al tablero de analíticas.',
+      });
+    }
+
+    const daysParam = Number.parseInt(String(req.query.days ?? '14'), 10);
+    const days = daysParam === 7 || daysParam === 30 ? daysParam : 14;
+
+    try {
+      const client = getTursoClient();
+      await ensureAppTables(client);
+
+      const nowMs = Date.now();
+      const todayDate = getParaguayDateString(new Date(nowMs));
+      const dateList: string[] = [];
+      for (let i = days - 1; i >= 0; i--) {
+        const d = new Date(nowMs - i * 24 * 60 * 60 * 1000);
+        dateList.push(getParaguayDateString(d));
+      }
+      const startDate = dateList[0];
+
+      const [byDateRes, sessionsRes, ipStatsRes] = await Promise.all([
+        client.execute({
+          sql: `SELECT query_date, query_type, COUNT(*) AS cnt FROM "__padron_query_logs" WHERE query_date >= ? GROUP BY query_date, query_type ORDER BY query_date ASC`,
+          args: [startDate],
+        }),
+        client.execute({
+          sql: `SELECT s.ip_address, s.user_agent, s.last_seen_at, s.created_at, u.username, u.full_name, u.role FROM "__padron_app_sessions" s INNER JOIN "__padron_app_users" u ON u.id = s.user_id WHERE s.expires_at > ? ORDER BY s.last_seen_at DESC, s.created_at DESC LIMIT 100`,
+          args: [nowMs],
+        }),
+        client.execute({
+          sql: `SELECT ip_address, COUNT(*) AS cnt, MAX(created_at) AS last_query_at FROM "__padron_query_logs" WHERE query_date >= ? GROUP BY ip_address ORDER BY cnt DESC LIMIT 30`,
+          args: [startDate],
+        }),
+      ]);
+
+      const dateMap = new Map<
+        string,
+        {
+          date: string;
+          label: string;
+          total: number;
+          lookup: number;
+          explorer: number;
+          batch: number;
+          export: number;
+        }
+      >();
+      for (const dateStr of dateList) {
+        dateMap.set(dateStr, {
+          date: dateStr,
+          label: formatDateShortEsPy(dateStr),
+          total: 0,
+          lookup: 0,
+          explorer: 0,
+          batch: 0,
+          export: 0,
+        });
+      }
+
+      let totalQueries = 0;
+      for (const row of byDateRes.rows) {
+        const qDate = String(row.query_date ?? '');
+        const qType = String(row.query_type ?? 'lookup');
+        const cnt = Number(row.cnt ?? 0);
+        const bucket = dateMap.get(qDate);
+        if (!bucket) continue;
+        bucket.total += cnt;
+        totalQueries += cnt;
+        if (qType === 'lookup') bucket.lookup += cnt;
+        else if (qType === 'explorer') bucket.explorer += cnt;
+        else if (qType === 'batch') bucket.batch += cnt;
+        else if (qType === 'export') bucket.export += cnt;
+      }
+
+      const queriesByDate = Array.from(dateMap.values());
+      const todayQueries = dateMap.get(todayDate)?.total ?? 0;
+
+      const activeSessions = sessionsRes.rows.map((row) => {
+        const ipRaw = String(row.ip_address ?? '').trim();
+        const lastSeenNum = Number(row.last_seen_at ?? 0);
+        const lastSeenIso =
+          lastSeenNum > 0 ? new Date(lastSeenNum).toISOString() : String(row.created_at ?? '');
+        return {
+          ip: ipRaw || 'desconocida',
+          username: String(row.username ?? ''),
+          fullName: String(row.full_name ?? ''),
+          role: String(row.role ?? ''),
+          userAgent: String(row.user_agent ?? ''),
+          lastSeenAt: lastSeenIso,
+        };
+      });
+
+      const ipMerged = new Map<
+        string,
+        {
+          ip: string;
+          queries: number;
+          activeSessions: number;
+          lastActivityAt: string;
+        }
+      >();
+
+      for (const session of activeSessions) {
+        const existing = ipMerged.get(session.ip);
+        if (existing) {
+          existing.activeSessions += 1;
+          if (session.lastSeenAt > existing.lastActivityAt) {
+            existing.lastActivityAt = session.lastSeenAt;
+          }
+        } else {
+          ipMerged.set(session.ip, {
+            ip: session.ip,
+            queries: 0,
+            activeSessions: 1,
+            lastActivityAt: session.lastSeenAt,
+          });
+        }
+      }
+
+      for (const row of ipStatsRes.rows) {
+        const ip = String(row.ip_address ?? '').trim() || 'desconocida';
+        const cnt = Number(row.cnt ?? 0);
+        const lastQueryAt = String(row.last_query_at ?? '');
+        const existing = ipMerged.get(ip);
+        if (existing) {
+          existing.queries += cnt;
+          if (lastQueryAt > existing.lastActivityAt) {
+            existing.lastActivityAt = lastQueryAt;
+          }
+        } else {
+          ipMerged.set(ip, {
+            ip,
+            queries: cnt,
+            activeSessions: 0,
+            lastActivityAt: lastQueryAt,
+          });
+        }
+      }
+
+      const ipActivity = Array.from(ipMerged.values())
+        .sort((a, b) => b.queries + b.activeSessions * 10 - (a.queries + a.activeSessions * 10))
+        .slice(0, 15);
+
+      return res.json({
+        days,
+        summary: {
+          totalQueries,
+          todayQueries,
+          activeConnectionsCount: activeSessions.length,
+          uniqueIpsCount: ipMerged.size,
+        },
+        queriesByDate,
+        ipActivity,
+        activeSessions,
+      });
+    } catch (err) {
+      return handleDbError(res, err);
+    }
+  });
+
   app.get('/api/padron/status', requireAuth, async (req: Request, res: Response) => {
     const config = getTursoConfig();
     if (!config) {
@@ -1872,6 +2229,15 @@ export function createApiApp() {
       );
       const queryTimeMs = Math.round((performance.now() - start) * 100) / 100;
 
+      await recordQueryLog(
+        client,
+        req,
+        (req as AuthenticatedRequest).authUser,
+        'lookup',
+        rawCedula,
+        items.length
+      );
+
       return res.json({
         items,
         count: items.length,
@@ -1992,6 +2358,17 @@ export function createApiApp() {
       );
       const queryTimeMs = Math.round((performance.now() - start) * 100) / 100;
 
+      if (search.length > 0 || page === 1) {
+        await recordQueryLog(
+          client,
+          req,
+          (req as AuthenticatedRequest).authUser,
+          'explorer',
+          search || `page:${page}`,
+          items.length
+        );
+      }
+
       return res.json({
         items,
         total,
@@ -2076,6 +2453,15 @@ export function createApiApp() {
 
       const foundSet = new Set(items.map((r) => String(r[schema.cedulaColumn!] ?? '')));
       const missingCedulas = cleaned.filter((c) => !foundSet.has(c));
+
+      await recordQueryLog(
+        client,
+        req,
+        (req as AuthenticatedRequest).authUser,
+        'batch',
+        `${cleaned.length} cédulas`,
+        items.length
+      );
 
       return res.json({
         totalRequested: cleaned.length,
@@ -2168,6 +2554,16 @@ export function createApiApp() {
       );
 
       const csv = '\uFEFF' + [headerLine, ...bodyLines].join('\r\n');
+
+      await recordQueryLog(
+        client,
+        req,
+        (req as AuthenticatedRequest).authUser,
+        'export',
+        search || schema.activeTable,
+        enrichedRows.length
+      );
+
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
@@ -2191,7 +2587,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        ws: { server: httpServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
       },
       appType: 'spa',
     });

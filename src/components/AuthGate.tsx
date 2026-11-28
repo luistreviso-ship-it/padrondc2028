@@ -90,8 +90,10 @@ export function AuthGate({
           {!bannerError && (
             <img
               src={
-                settings.bannerImageUrl ||
-                '/src/assets/images/senator_campaign_banner_1795825955697.jpg'
+                (
+                  settings.bannerImageUrl ||
+                  '/assets/images/senator_campaign_banner_1795825955697.jpg'
+                ).replace(/^\/src\/assets\//, '/assets/')
               }
               alt="Banner campaña Dani Centurión Senador 2028"
               referrerPolicy="no-referrer"
